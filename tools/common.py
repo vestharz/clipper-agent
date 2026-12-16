@@ -80,9 +80,10 @@ def parse_selection(path):
         try:
             margin = int(c["cap_margin"])
         except ValueError:
-            raise ValueError(f"{cid}: cap_margin harus angka piksel (0-1500)") from None
-        if not 0 <= margin <= 1500:
-            raise ValueError(f"{cid}: cap_margin harus angka piksel (0-1500)")
+            raise ValueError(f"{cid}: cap_margin harus angka piksel (0-900)") from None
+        # Sisakan ruang untuk judul dan blok komentar/kredit di atas caption.
+        if not 0 <= margin <= 900:
+            raise ValueError(f"{cid}: cap_margin harus angka piksel (0-900)")
         c["cap_margin"] = margin
     return clips
 
@@ -108,15 +109,20 @@ WHITE = r"{\c&H00FFFFFF&}"
 
 def karaoke_text(cue):
     """Tag \\k per kata memakai waktu WhisperX; kata berubah warna saat diucapkan."""
-    words = cue.get("words") or []
-    if not words:
-        return WHITE + ass_text(cue["text"])
+    words = cue["words"]
+    # Jaga teks persis seperti cue, baik dengan spasi maupun tanpa spasi.
+    sep = "" if "".join(w["word"] for w in words) == cue["text"] else " "
     parts = []
     for i, word in enumerate(words):
         nxt = words[i + 1]["start"] if i + 1 < len(words) else cue["end"]
         centis = max(round((nxt - word["start"]) * 100), 1)
-        parts.append(rf"{{\k{centis}}}{ass_text(word['word'])} ")
-    return "".join(parts).rstrip()
+        parts.append(rf"{{\k{centis}}}{ass_text(word['word'])}")
+    return sep.join(parts)
+
+
+def relative_words(rows, start):
+    return [{"word": row["word"], "start": round(row["start"] - start, 3),
+             "end": round(row["end"] - start, 3)} for row in rows]
 
 
 def build_cues(words, start, end, lang="en", min_words=3, max_words=6, max_chars=44,
@@ -203,8 +209,7 @@ def build_cues(words, start, end, lang="en", min_words=3, max_words=6, max_chars
         cues.append({"start": round(g[0]["start"] - start, 3),
                      "end": round(cue_end - start, 3),
                      "text": text,
-                     "words": [{"word": x["word"], "start": round(x["start"] - start, 3),
-                                "end": round(x["end"] - start, 3)} for x in g]})
+                     "words": relative_words(g, start)})
     return cues
 
 
@@ -224,7 +229,8 @@ def ja_cues(rows, start, max_gap, max_dur):
         offset += len(row["word"])
         if offset in cuts or row["word"].endswith(SENTENCE_END) or hi == len(rows):
             units.append({"text": "".join(r["word"] for r in rows[lo:hi]),
-                          "start": rows[lo]["start"], "end": row["end"]})
+                          "start": rows[lo]["start"], "end": row["end"],
+                          "words": relative_words(rows[lo:hi], start)})
             lo = hi
 
     cues = []
@@ -238,6 +244,7 @@ def ja_cues(rows, start, max_gap, max_dur):
         else:
             cur["text"] += unit["text"]
             cur["end"] = unit["end"]
+            cur["words"] = cur["words"] + unit["words"]
     cues.append(cur)
     for cue in cues:
         for key in ("start", "end"):

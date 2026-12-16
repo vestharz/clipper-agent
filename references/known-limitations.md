@@ -7,7 +7,7 @@
 - Unduhan HuggingFace di Windows tanpa Developer Mode gagal membuat symlink: set `HF_HUB_DISABLE_SYMLINKS=1`.
 - **Terjemahan** ditampilkan per cue/frasa, bukan highlight per kata, karena urutan kata antarbahasa berbeda. Saat `translate` aktif, tag `\k` dimatikan otomatis.
 - **Highlight per kata** memakai `\k` (ganti warna saat kata diucapkan), bukan animasi pop/scale. Kata yang diucapkan berwarna kuning seperti judul; belum ada opsi warna per klip.
-- **`cap_margin` 560** = ±65–70% tinggi kanvas. `670` mengangkat caption, bukan jaminan bebas UI platform. Jika layout letterbox muat, `crop: fit` menghitung margin relatif terhadap gambar.
+- **`cap_margin` (0–900, default 560)** = ±65–70% tinggi kanvas; dibatasi maksimal 900 supaya caption dan `Note` tetap di bawah judul hook. `670` mengangkat caption, bukan jaminan bebas UI platform. Jika layout letterbox muat, `crop: fit` menghitung margin relatif terhadap gambar.
 - **Penanda keterbacaan** di `build_subs.py --show` hanya menandai cue < 0,83 dtk dan > 20 karakter/detik; tidak ada perbaikan otomatis, karena timing tetap milik WhisperX.
 - **Clipping:** tahap 02 menyajikan 5 kandidat untuk dipilih user, tetapi pemilihan otomatis berbasis sinyal visual/audio dan skor engagement belum diimplementasikan. Judul tetap ditampilkan 3,5 detik pertama.
 - **Crop 9:16 statis** per klip (center/left/right/x piksel, atau `fit` untuk letterbox). Belum ada face tracking; subjek yang bergerak bisa keluar frame.
