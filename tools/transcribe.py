@@ -2,19 +2,13 @@
 import argparse
 import hashlib
 import json
-import os
 import sys
 import time
 from pathlib import Path
 
+from common import cache_dirs
+
 # Model (5 GB) disimpan di D, bukan di C. Harus diset sebelum torch/whisperx diimpor.
-ROOT = Path(__file__).resolve().parents[1]
-CACHE_VARS = (("HF_HOME", "huggingface"), ("TORCH_HOME", "torch"), ("UV_CACHE_DIR", "uv"))
-
-
-def cache_dirs():
-    for var, name in CACHE_VARS:
-        os.environ.setdefault(var, str(ROOT / "cache" / name))
 
 
 def video_digest(path):

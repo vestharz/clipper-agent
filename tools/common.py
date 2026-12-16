@@ -1,7 +1,20 @@
 """Urutkan kata hasil alignment menjadi baris frasa bahasa Inggris/Indonesia."""
 import math
+import os
 import re
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CACHE_VARS = (("HF_HOME", "huggingface"), ("TORCH_HOME", "torch"), ("UV_CACHE_DIR", "uv"))
+
+
+def cache_dirs():
+    """Model/cache di <workspace>/cache, bukan ~/.cache; dipanggil saat import agar tool baru ikut aman."""
+    for var, name in CACHE_VARS:
+        os.environ.setdefault(var, str(ROOT / "cache" / name))
+
+
+cache_dirs()
 
 KEYS = ("in", "out", "title", "comment", "credit", "crop", "lang", "translate", "show_comment",
         "cap_margin", "highlight")

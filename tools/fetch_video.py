@@ -26,6 +26,14 @@ def pick_audio(streams):
     return next((s for s in audios if s.get("disposition", {}).get("default")), audios[0] if audios else None)
 
 
+def download_cmd(url, downloads):
+    """Prefer H.264/AAC agar normalize() cukup remux (copy), bukan transcode 1080p."""
+    return ["yt-dlp", "--js-runtimes", "node", "--no-playlist",
+            "-f", "bv*[height<=1080]+ba/b[height<=1080]",
+            "-S", "res:1080,vcodec:h264,acodec:aac",
+            "-o", str(downloads / "source.%(ext)s"), "--", url]
+
+
 def normalize(src, dest):
     streams = probe(src)["streams"]
     video = next((s for s in streams if s["codec_type"] == "video"
@@ -65,9 +73,7 @@ def main():
                 "--print", "LICENSE:%(license)s", "--", a.url]).stdout.splitlines()
     fields = dict(line.split(":", 1) for line in info if ":" in line)
     downloads.mkdir(exist_ok=True)
-    run(["yt-dlp", "--js-runtimes", "node", "--no-playlist",
-         "-f", "bv*[height<=1080]+ba/b[height<=1080]",
-         "-o", str(downloads / "source.%(ext)s"), "--", a.url])
+    run(download_cmd(a.url, downloads))
     candidates = [p for p in downloads.iterdir() if p.is_file() and not p.name.endswith(".part")]
     if len(candidates) != 1:
         sys.exit(f"Diharapkan satu file unduhan, ketemu {len(candidates)}: {candidates}")

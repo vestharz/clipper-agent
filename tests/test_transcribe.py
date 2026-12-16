@@ -123,3 +123,23 @@ def test_help_works_without_torch(monkeypatch, capsys):
 
     assert stop.value.code == 0
     assert "--resume" in capsys.readouterr().out
+
+
+def test_cache_dirs_defaults_to_the_workspace_cache(monkeypatch):
+    """Probe/tool baru yang import common tidak boleh jatuh ke ~/.cache (duplikat 2,9 GB)."""
+    for var in ("HF_HOME", "TORCH_HOME", "UV_CACHE_DIR"):
+        monkeypatch.delenv(var, raising=False)
+
+    transcribe.cache_dirs()
+
+    assert os.environ["HF_HOME"].endswith(os.path.join("cache", "huggingface"))
+    assert os.environ["TORCH_HOME"].endswith(os.path.join("cache", "torch"))
+    assert os.environ["UV_CACHE_DIR"].endswith(os.path.join("cache", "uv"))
+
+
+def test_cache_dirs_keeps_existing_env(monkeypatch):
+    monkeypatch.setenv("HF_HOME", "D:/lain/hf")
+
+    transcribe.cache_dirs()
+
+    assert os.environ["HF_HOME"] == "D:/lain/hf"

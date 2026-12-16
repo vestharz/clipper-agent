@@ -30,7 +30,7 @@ Set-ExecutionPolicy -Scope Process Bypass
 .\doctor.ps1
 ```
 
-Model (`large-v3` ±2,9 GB, alignment per bahasa ±1,2 GB) dan cache torch disimpan di `D:\AI\clipper-caption-Hermes\cache`, bukan di `C:\Users\<user>\.cache`. `tools/transcribe.py` mengisi `HF_HOME`, `TORCH_HOME`, dan `UV_CACHE_DIR` dengan nilai default itu sebelum torch diimpor (variabel yang sudah ada di shell tidak ditimpa), jadi tidak ada variabel global yang berubah. Untuk `uv pip sync` manual, set dulu:
+Model (`large-v3` ±2,9 GB, alignment per bahasa ±1,2 GB) dan cache torch disimpan di `D:\AI\clipper-caption-Hermes\cache`, bukan di `C:\Users\<user>\.cache`. `tools/common.py` mengisi `HF_HOME`, `TORCH_HOME`, dan `UV_CACHE_DIR` dengan nilai default itu saat diimpor (sebelum torch diimpor, variabel yang sudah ada di shell tidak ditimpa), jadi tidak ada variabel global yang berubah dan tool/probe baru ikut aman. Untuk `uv pip sync` manual, set dulu:
 
 ```powershell
 $env:UV_CACHE_DIR = 'D:\AI\clipper-caption-Hermes\cache\uv'
@@ -71,7 +71,7 @@ $env:HF_HUB_DISABLE_SYMLINKS = '1'
 & $py tools\render_clip.py projects\contoh-job clip01 --encoder nvenc
 ```
 
-Video H.264/yuv420p + AAC tanpa rotasi cukup disalin ke kontainer MP4 (`copy`); format lain dinormalisasi dengan `transcode`. Render hanya masuk `output/` setelah FFmpeg bisa mendekode hasilnya penuh dan ffprobe mengonfirmasi resolusi, audio, dan durasi. Jika tidak ada font fallback untuk karakter caption, perbaiki font lalu render ulang.
+Video H.264/yuv420p + AAC tanpa rotasi cukup disalin ke kontainer MP4 (`copy`); format lain dinormalisasi dengan `transcode`. `fetch_video.py` meminta format H.264/AAC lebih dulu (`-S res:1080,vcodec:h264,acodec:aac`): unduhan MP4 sedikit lebih besar daripada VP9/AV1 webm, tetapi normalisasi jadi remux instan alih-alih transcode ±13 menit untuk video 42 menit. Render hanya masuk `output/` setelah FFmpeg bisa mendekode hasilnya penuh dan ffprobe mengonfirmasi resolusi, audio, dan durasi. Jika tidak ada font fallback untuk karakter caption, perbaiki font lalu render ulang.
 
 ## Tes (tanpa model atau GPU)
 ```powershell

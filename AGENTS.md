@@ -34,7 +34,7 @@ Kamu mengubah satu link video menjadi klip MP4 9:16 bercaption. Hasil akhirnya *
 
 ## Cache & model (wajib)
 - `cache/` di root workspace adalah cache lokal mesin ini, bukan bagian repo (gitignored). Isinya: `cache/huggingface` (model WhisperX: `faster-whisper-large-v3` ±2,9 GB, `wav2vec2` alignment Jepang ±1,2 GB), `cache/torch` (±361 MB), dan `cache/uv` (wheel unduhan uv; baru muncul setelah `sync-venv.ps1` atau uv dipakai).
-- `tools/transcribe.py` menyetel `HF_HOME`, `TORCH_HOME`, `UV_CACHE_DIR` ke `cache/<nama>` lewat `os.environ.setdefault` sebelum torch diimpor; variabel yang sudah ada di shell tidak ditimpa. Jangan mengubah cache ke lokasi global (`C:\Users\<user>\.cache`) dan jangan menambah variabel cache global.
+- `tools/common.py` menyetel `HF_HOME`, `TORCH_HOME`, `UV_CACHE_DIR` ke `cache/<nama>` lewat `os.environ.setdefault` saat diimpor (transcribe mengimpornya sebelum torch); variabel yang sudah ada di shell tidak ditimpa. Jangan mengubah cache ke lokasi global (`C:\Users\<user>\.cache`) dan jangan menambah variabel cache global.
 - Jangan hapus, pindah, atau commit `cache/huggingface` dan `cache/torch`: menghapusnya memaksa unduh ulang beberapa GB. Hanya `cache/uv` yang boleh dihapus kapan saja (cuma wheel).
 - Mengunduh model baru (bahasa alignment baru, model Whisper lain) butuh izin user dulu; model yang sudah ada di `cache/huggingface` dipakai ulang tanpa unduh.
 - Saat mengecek ukuran/isi cache cukup `du -sh cache/*`; jangan menyapu isinya saat bersih-bersih repo.

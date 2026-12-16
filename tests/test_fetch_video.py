@@ -68,3 +68,12 @@ def test_pick_audio_prefers_the_default_disposition():
     assert fetch_video.pick_audio([loud, mark]) is mark
     assert fetch_video.pick_audio([loud]) is loud
     assert fetch_video.pick_audio([{"codec_type": "video"}]) is None
+
+
+def test_download_prefers_h264_aac_for_a_remux(tmp_path):
+    """Format pilihan harus H.264/AAC agar normalize() masuk jalur copy, bukan transcode."""
+    cmd = fetch_video.download_cmd("https://example.invalid/v", tmp_path)
+
+    assert cmd[0] == "yt-dlp"
+    assert cmd[cmd.index("-S") + 1] == "res:1080,vcodec:h264,acodec:aac"
+    assert cmd[-1] == "https://example.invalid/v"
