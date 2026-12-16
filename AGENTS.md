@@ -27,6 +27,14 @@ Kamu mengubah satu link video menjadi klip MP4 9:16 bercaption. Hasil akhirnya *
 ## Version control & update (wajib)
 - Repo ini cermin dari GitHub `vestharz/clipper-agent` (branch `main`, rilis ditandai tag `vX.Y.Z`). Jangan mengembangkan fitur atau mengubah file tracked di sini tanpa izin user; perubahan upstream masuk lewat tag.
 - Sebelum kerja: `git status -sb` harus bersih (tanpa perubahan lokal). Cek versi dengan `git fetch --tags -q && git describe --tags` dan bandingkan dengan `VERSION`.
-- Update ke versi terbaru: `git pull` lalu `git fetch --tags -q` (repo ini `pull.ff only`, jadi pull menolak kalau ada perubahan lokal atau HEAD tidak bisa fast-forward). Jangan pakai `git reset --hard` atau `git push --force`; kalau pull gagal, stash perubahan atau tanyakan user dulu.
+- Update ke versi terbaru: `git pull --ff-only` lalu `git fetch --tags -q` (repo ini `pull.ff only`, jadi pull menolak kalau ada perubahan lokal atau HEAD tidak bisa fast-forward). Jangan pakai `git reset --hard` atau `git push --force`; kalau pull gagal, stash perubahan atau tanyakan user dulu.
+- Rilis baru = tag baru di `vestharz/clipper-agent`; `VERSION` di root harus sama dengan `git describe --tags` (boleh ada sufiks `-N-g<sha>` untuk commit dokumen di atas tag).
 - Jangan pernah commit atau hapus: `.venv/`, `cache/` (model HuggingFace/torch, beberapa GB), `projects/*` (hasil kerja user), dan file yang sudah di-gitignore. Ketiga hal itu ada di disk tapi bukan bagian repo.
 - `projects/<job>/` adalah data user: hanya tambah file baru di dalamnya, jangan menimpa `source/video.mp4` atau output yang sudah ada.
+
+## Cache & model (wajib)
+- `cache/` di root workspace adalah cache lokal mesin ini, bukan bagian repo (gitignored). Isinya: `cache/huggingface` (model WhisperX: `faster-whisper-large-v3` ±2,9 GB, `wav2vec2` alignment Jepang ±1,2 GB), `cache/torch` (±361 MB), dan `cache/uv` (wheel unduhan uv).
+- `tools/transcribe.py` menyetel `HF_HOME`, `TORCH_HOME`, `UV_CACHE_DIR` ke `cache/<nama>` lewat `os.environ.setdefault` sebelum torch diimpor; variabel yang sudah ada di shell tidak ditimpa. Jangan mengubah cache ke lokasi global (`C:\Users\<user>\.cache`) dan jangan menambah variabel cache global.
+- Jangan hapus, pindah, atau commit `cache/huggingface` dan `cache/torch`: menghapusnya memaksa unduh ulang beberapa GB. Hanya `cache/uv` yang boleh dihapus kapan saja (cuma wheel).
+- Mengunduh model baru (bahasa alignment baru, model Whisper lain) butuh izin user dulu; model yang sudah ada di `cache/huggingface` dipakai ulang tanpa unduh.
+- Saat mengecek ukuran/isi cache cukup `du -sh cache/*`; jangan menyapu isinya saat bersih-bersih repo.
