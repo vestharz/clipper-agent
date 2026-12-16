@@ -1,6 +1,7 @@
 """Potong, crop/letterbox 9:16, lalu burn caption .ass -> output/<clip>_9x16.mp4."""
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -12,6 +13,40 @@ from common import crop_box, parse_selection
 def esc_filter_path(path: Path) -> str:
     # ffmpeg filtergraph: C:/x -> C\:/x, kutip tunggal di-escape
     return str(path).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+
+
+def verify(path: Path, expected_duration: float) -> None:
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format",
+                            "-of", "json", str(path)], capture_output=True, text=True)
+    if probe.returncode:
+        sys.exit(f"Gagal verifikasi MP4: {probe.stderr.strip()}")
+    data = json.loads(probe.stdout)
+    video = next((s for s in data["streams"] if s["codec_type"] == "video"), {})
+    audio = next((s for s in data["streams"] if s["codec_type"] == "audio"), {})
+    if (video.get("width"), video.get("height")) != (1080, 1920):
+        sys.exit("Gagal verifikasi MP4: resolusi output harus 1080x1920.")
+    if video.get("codec_name") != "h264" or audio.get("codec_name") != "aac":
+        sys.exit("Gagal verifikasi MP4: perlu video H.264 dan audio AAC.")
+    num, den = map(int, video.get("avg_frame_rate", "0/1").split("/"))
+    fps = num / den if num and den else 0
+    frames = int(video.get("nb_frames") or 0)
+    # Durasi kontainer saja tidak cukup: audio bisa penuh walau gambar berhenti.
+    video_len = frames / fps if frames and fps else float(video.get("duration") or 0)
+    audio_len = float(audio.get("duration") or 0)
+    # Toleransi satu frame untuk sumber ber-FPS rendah, plus pembulatan muxer.
+    tolerance = max(0.1, 1 / fps + 0.02) if fps else 0.1
+    if not expected_duration - tolerance <= video_len <= expected_duration + tolerance:
+        sys.exit(f"Gagal verifikasi MP4: gambar {video_len:.3f}s, mestinya {expected_duration:.3f}s.")
+    if not expected_duration - 0.1 <= audio_len <= expected_duration + tolerance:
+        sys.exit(f"Gagal verifikasi MP4: audio {audio_len:.3f}s, mestinya {expected_duration:.3f}s.")
+    duration = float(data["format"].get("duration", "nan"))
+    if not (duration > 0 and abs(duration - expected_duration) <= tolerance):
+        sys.exit(f"Gagal verifikasi MP4: durasi {duration:.3f}s, mestinya {expected_duration:.3f}s.")
+    decoded = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror",
+                              "-i", str(path), "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"],
+                             capture_output=True, text=True)
+    if decoded.returncode:
+        sys.exit(f"Gagal verifikasi decode MP4: {decoded.stderr.strip()}")
 
 
 def render(project: Path, clip_id: str, encoder: str) -> Path:
@@ -53,14 +88,25 @@ def render(project: Path, clip_id: str, encoder: str) -> Path:
     venc = (["-c:v", "h264_nvenc", "-preset", "p5", "-cq", "21"] if encoder == "nvenc"
             else ["-c:v", "libx264", "-preset", "medium", "-crf", "20"])
     # -ss sebelum -i = seek akurat (ffmpeg modern decode sejak keyframe), timestamp output mulai 0
-    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-           "-ss", f"{c['start']:.3f}", "-t", f"{c['end'] - c['start']:.3f}",
-           "-i", str(project / meta["file"]),
+    duration = c["end"] - c["start"]
+    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info", "-nostats", "-y",
+           "-ss", f"{c['start']:.3f}", "-i", str(project / meta["file"]), "-t", f"{duration:.3f}",
            "-vf", vf, *venc, "-pix_fmt", "yuv420p",
            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(tmp)]
-    subprocess.run(cmd, check=True)
-    tmp.replace(out)
-    print(f"{out.relative_to(project)}  {shape}  {c['end'] - c['start']:.2f}s")
+    try:
+        done = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if done.returncode:
+            sys.exit(f"FFmpeg gagal render (exit {done.returncode}):\n{done.stderr.strip()}")
+        # "Glyph ... not found, selecting one more font" bisa berakhir dengan fallback yang berhasil.
+        missing = [line for line in done.stderr.splitlines()
+                   if re.search(r"failed to find any fallback.*glyph", line, re.IGNORECASE)]
+        if missing:
+            sys.exit(f"Render dihentikan: glyph tidak tersedia. Cek font caption.\n{missing[0]}")
+        verify(tmp, duration)
+        tmp.replace(out)
+    finally:
+        tmp.unlink(missing_ok=True)
+    print(f"{out.relative_to(project)}  {shape}  {duration:.2f}s")
     return out
 
 
