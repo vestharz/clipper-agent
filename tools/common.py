@@ -3,7 +3,8 @@ import math
 import re
 from pathlib import Path
 
-KEYS = ("in", "out", "title", "comment", "credit", "crop", "lang", "translate", "show_comment")
+KEYS = ("in", "out", "title", "comment", "credit", "crop", "lang", "translate", "show_comment",
+        "cap_margin", "highlight")
 
 
 def parse_time(value):
@@ -64,6 +65,8 @@ def parse_selection(path):
         c.setdefault("title", "")
         c.setdefault("comment", "")
         c.setdefault("credit", "")
+        c.setdefault("highlight", "word")
+        c.setdefault("cap_margin", "560")
         if c["crop"] not in ("center", "left", "right", "fit"):
             try:
                 if not math.isfinite(float(c["crop"])):
@@ -72,6 +75,15 @@ def parse_selection(path):
                 raise ValueError(f"{cid}: crop harus center, left, right, fit, atau koordinat X piksel") from None
         if c["translate"] not in ("none", "", "-", "id", "en"):
             raise ValueError(f"{cid}: translate harus none, id, atau en")
+        if c["highlight"] not in ("word", "off"):
+            raise ValueError(f"{cid}: highlight harus word atau off")
+        try:
+            margin = int(c["cap_margin"])
+        except ValueError:
+            raise ValueError(f"{cid}: cap_margin harus angka piksel (0-1500)") from None
+        if not 0 <= margin <= 1500:
+            raise ValueError(f"{cid}: cap_margin harus angka piksel (0-1500)")
+        c["cap_margin"] = margin
     return clips
 
 
@@ -89,6 +101,22 @@ def ass_text(text):
 
 
 SENTENCE_END = (".", "!", "?", "。", "！", "？", "…")
+
+# White untuk teks biasa; kuning (sama dengan judul) untuk kata yang sudah diucapkan.
+WHITE = r"{\c&H00FFFFFF&}"
+
+
+def karaoke_text(cue):
+    """Tag \\k per kata memakai waktu WhisperX; kata berubah warna saat diucapkan."""
+    words = cue.get("words") or []
+    if not words:
+        return WHITE + ass_text(cue["text"])
+    parts = []
+    for i, word in enumerate(words):
+        nxt = words[i + 1]["start"] if i + 1 < len(words) else cue["end"]
+        centis = max(round((nxt - word["start"]) * 100), 1)
+        parts.append(rf"{{\k{centis}}}{ass_text(word['word'])} ")
+    return "".join(parts).rstrip()
 
 
 def build_cues(words, start, end, lang="en", min_words=3, max_words=6, max_chars=44,
@@ -174,7 +202,9 @@ def build_cues(words, start, end, lang="en", min_words=3, max_words=6, max_chars
         cue_end = min(max(g[-1]["end"], g[0]["start"] + 0.6), limit, end)
         cues.append({"start": round(g[0]["start"] - start, 3),
                      "end": round(cue_end - start, 3),
-                     "text": text})
+                     "text": text,
+                     "words": [{"word": x["word"], "start": round(x["start"] - start, 3),
+                                "end": round(x["end"] - start, 3)} for x in g]})
     return cues
 
 
@@ -276,13 +306,14 @@ def letterbox_margins(width=1920, height=1080):
 
 
 def ass_file(cues, title="", comment="", show_comment=False, title_seconds=3.5,
-             crop="center", source_width=None, source_height=None, credit=""):
+             crop="center", source_width=None, source_height=None, credit="",
+             cap_margin=560, highlight="word"):
     # Default (crop penuh): Cap MarginV 560 menaruh teks di ~65-70% tinggi
     # frame 1920; Note/kredit di atasnya (800) agar tidak menutup muka.
     # Letterbox (`fit`): caption Alignment=8 dengan MarginV = tepi bawah
     # gambar + 24px (relatif, bukan angka tetap dari dasar layar);
     # komentar/kredit di pita atas (Alignment 8, MarginV ~448 untuk 16:9).
-    cap_margin, cap_align, note_margin, note_align = 560, 2, 800, 2
+    cap_align, note_margin, note_align = 2, max(cap_margin + 240, 800), 2
     if crop == "fit":
         margins = letterbox_margins(source_width or 1920, source_height or 1080)
         if margins:
@@ -301,7 +332,8 @@ def ass_file(cues, title="", comment="", show_comment=False, title_seconds=3.5,
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
         "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
         # kuning = &HBBGGRR. MarginV caption default 560; letterbox: lihat letterbox_margins.
-        f"Style: Cap,Arial,78,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,1,0,1,7,3,{cap_align},60,60,{cap_margin},1",
+        # Primary = kuning (aktif saat \\k), Secondary = putih (sebelum diucapkan); tanpa \\k teks tetap putih.
+        f"Style: Cap,Arial,78,&H0000E5FF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,1,0,1,7,3,{cap_align},60,60,{cap_margin},1",
         # Judul selalu 12,5% dari atas; komentar/kredit di atas caption (crop) atau di pita atas (letterbox).
         "Style: Title,Arial,66,&H0000E5FF,&H0000E5FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,3,6,0,8,55,55,240,1",
         f"Style: Note,Arial,40,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,3,5,0,{note_align},55,55,{note_margin},1",
@@ -323,7 +355,9 @@ def ass_file(cues, title="", comment="", show_comment=False, title_seconds=3.5,
         sep = "\\N"
         events.append(f"Dialogue: 1,{ass_time(0)},{ass_time(title_seconds)},Note,,0,0,0,,{sep.join(note_lines)}")
     for c in cues:
-        events.append(f"Dialogue: 0,{ass_time(c['start'])},{ass_time(c['end'])},Cap,,0,0,0,,{ass_text(c['text'])}")
+        use_k = highlight == "word" and c.get("words") and c.get("source_text", c["text"]) == c["text"]
+        body = karaoke_text(c) if use_k else WHITE + ass_text(c["text"])
+        events.append(f"Dialogue: 0,{ass_time(c['start'])},{ass_time(c['end'])},Cap,,0,0,0,,{body}")
     assert events, "tidak ada cue maupun judul untuk ditulis"
     return "\n".join(head + events) + "\n"
 

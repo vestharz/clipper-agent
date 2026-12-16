@@ -52,7 +52,8 @@ def build(project: Path, clip_id: str, show: bool = False) -> Path:
     target.write_text(ass_file(cues, c["title"], c["comment"],
                                show_comment=c["show_comment"].lower() in ("yes", "true", "ya"),
                                crop=c["crop"], source_width=src_w, source_height=src_h,
-                               credit=c.get("credit", "")),
+                               credit=c.get("credit", ""),
+                               cap_margin=c["cap_margin"], highlight="off" if translate else c["highlight"]),
                       encoding="utf-8")
     unit = "karakter" if lang in ("ja", "zh") and not translate else "kata"
     sizes = [len(x["text"]) if unit == "karakter" else len(x["text"].split()) for x in cues]
@@ -68,8 +69,16 @@ def build(project: Path, clip_id: str, show: bool = False) -> Path:
                        and w.get("end") is not None and w["start"] < c["end"] and w["end"] > c["start"]
                        and w["start"] - c["start"] <= x["end"] and w["end"] - c["start"] >= x["start"]]
             low = [w.get("word", "") for w in overlap if w.get("score") is not None and w["score"] < 0.5]
-            flag = "⚠ dengarkan: " + ", ".join(low) if low else ""
-            print(f"{n:>3}  {x['start']:7.2f}  {x['end']:7.2f}  {x['source_text']} | {x['text']} | {flag}")
+            dur = x["end"] - x["start"]
+            cps = len(x["text"]) / max(dur, 0.001)
+            flags = []
+            if low:
+                flags.append("⚠ dengarkan: " + ", ".join(low))
+            if dur < 0.83:
+                flags.append(f"pendek ({dur:.2f}s)")
+            if cps > 20:
+                flags.append(f"{cps:.0f} cps")
+            print(f"{n:>3}  {x['start']:7.2f}  {x['end']:7.2f}  {x['source_text']} | {x['text']} | {'; '.join(flags)}")
         if not scores:
             print("⚠ Confidence WhisperX tidak tersedia untuk data ini; tidak ada tanda kata otomatis. Cek dengar seluruh cue terhadap audio.")
         else:

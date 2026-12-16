@@ -18,6 +18,8 @@ show_comment: yes
 crop: center        # center | left | right | <x piksel pusat di video sumber> | fit (letterbox)
 lang: en
 translate: none     # none | id | en
+highlight: word      # word (highlight per kata) | off
+cap_margin: 560      # 560 = ±65-70% tinggi; 670 = caption lebih tinggi
 ```
 
 4. Tanyakan konfirmasi sekali lagi bila ada nilai yang kamu isi sendiri.

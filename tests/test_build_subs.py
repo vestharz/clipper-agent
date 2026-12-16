@@ -47,5 +47,5 @@ def test_translation_replaces_text_only(project):
 
     events = [line for line in captions(project).splitlines() if ",Cap,," in line]
     assert len(events) == 2
-    assert events[0].endswith(",translated first")
-    assert events[1].endswith(",translated second")
+    assert events[0].endswith("translated first")
+    assert events[1].endswith("translated second")

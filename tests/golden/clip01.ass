@@ -7,12 +7,12 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Cap,Arial,78,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,1,0,1,7,3,2,60,60,560,1
+Style: Cap,Arial,78,&H0000E5FF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,1,0,1,7,3,2,60,60,560,1
 Style: Title,Arial,66,&H0000E5FF,&H0000E5FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,3,6,0,8,55,55,240,1
 Style: Note,Arial,40,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,3,5,0,2,55,55,800,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 1,0:00:00.00,0:00:03.50,Title,,0,0,0,,Uji Cue
-Dialogue: 0,0:00:00.00,0:00:01.55,Cap,,0,0,0,,dua tiga empat lima
-Dialogue: 0,0:00:01.60,0:00:03.15,Cap,,0,0,0,,enam tujuh delapan sembilan
+Dialogue: 0,0:00:00.00,0:00:01.55,Cap,,0,0,0,,{\k40}dua {\k40}tiga {\k40}empat {\k35}lima
+Dialogue: 0,0:00:01.60,0:00:03.15,Cap,,0,0,0,,{\k40}enam {\k40}tujuh {\k40}delapan {\k35}sembilan
