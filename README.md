@@ -40,7 +40,7 @@ Cache uv hanya berisi wheel unduhan dan boleh dihapus kapan saja; proyek lain me
 
 ## Memasang skill ke Hermes tanpa menimpa profil
 
-Installer menyalin hanya folder skill ke profil Hermes yang aktif. Script berhenti dengan exit code 2 jika `skills\clipper-caption` sudah ada; tidak ada file yang ditimpa. Config, credential, memory, dan skill lain tidak disentuh.
+Installer menyalin hanya folder skill ke profil Hermes yang aktif. Tanpa argumen, script berhenti dengan exit code 2 jika `skills\clipper-caption` sudah ada. Dengan `-Update`, salinan lama di-backup ke `<HERMES_HOME>\backups\clipper-caption-<waktu>` lalu folder skill diganti dari repo; config, credential, memory, dan skill lain tidak disentuh.
 
 **Opsi A (disarankan): profil terpisah.** Jika belum ada, buat profil `clipper` sekali, lalu pasang skill dengan menunjuk direktori profil itu:
 
@@ -54,6 +54,8 @@ Remove-Item Env:HERMES_HOME
 `hermes profile create` menolak nama yang sudah dipakai; kalau profil `clipper` sudah ada, jangan jalankan create lagi—cukup set `HERMES_HOME` dan jalankan installer. Profil `default` dan `valorant` tidak dimodifikasi.
 
 **Opsi B:** jalankan `.\install-hermes-skill.ps1` tanpa mengubah `HERMES_HOME` untuk memasang ke profil yang sedang aktif.
+
+**Update skill setelah `git pull`:** jalankan `.\install-hermes-skill.ps1 -Update` dengan `HERMES_HOME` profil `clipper`. Skill repo dan skill profil dijaga identik; cukup ulangi perintah itu setiap `VERSION` berubah.
 
 **Pemakaian:** mulai sesi Hermes baru dengan working directory `D:\AI\clipper-caption-Hermes` agar `AGENTS.md` terbaca, lalu kirim link. Skill dan workspace berjalan bersama: instalasi skill sendiri tidak menyalin project atau mengubah file profil lain.
 
