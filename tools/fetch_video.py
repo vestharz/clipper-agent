@@ -20,11 +20,17 @@ def probe(path):
                            "-of", "json", str(path)]).stdout)
 
 
+def pick_audio(streams):
+    """Track audio yang ditandai default; fixture multi-bahasa bisa menaruh bahasa lain di awal."""
+    audios = [s for s in streams if s["codec_type"] == "audio"]
+    return next((s for s in audios if s.get("disposition", {}).get("default")), audios[0] if audios else None)
+
+
 def normalize(src, dest):
     streams = probe(src)["streams"]
     video = next((s for s in streams if s["codec_type"] == "video"
                   and not s.get("disposition", {}).get("attached_pic")), None)
-    audio = next((s for s in streams if s["codec_type"] == "audio"), None)
+    audio = pick_audio(streams)
     if video is None or audio is None:
         sys.exit("Sumber harus punya video dan audio.")
     rotated = any(side.get("rotation", 0) for side in video.get("side_data_list", []))
