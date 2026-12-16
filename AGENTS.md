@@ -23,3 +23,10 @@ Kamu mengubah satu link video menjadi klip MP4 9:16 bercaption. Hasil akhirnya *
 - Rubrik kandidat: `references/clip-scoring.md`
 - Batasan yang diketahui: `references/known-limitations.md`
 - Template project: `projects/_template/`
+
+## Version control & update (wajib)
+- Repo ini cermin dari GitHub `vestharz/clipper-agent` (branch `main`, rilis ditandai tag `vX.Y.Z`). Jangan mengembangkan fitur atau mengubah file tracked di sini tanpa izin user; perubahan upstream masuk lewat tag.
+- Sebelum kerja: `git status -sb` harus bersih (tanpa perubahan lokal). Cek versi dengan `git fetch --tags -q && git describe --tags` dan bandingkan dengan `VERSION`.
+- Update ke versi terbaru: `git pull` lalu `git fetch --tags -q` (repo ini `pull.ff only`, jadi pull menolak kalau ada perubahan lokal atau HEAD tidak bisa fast-forward). Jangan pakai `git reset --hard` atau `git push --force`; kalau pull gagal, stash perubahan atau tanyakan user dulu.
+- Jangan pernah commit atau hapus: `.venv/`, `cache/` (model HuggingFace/torch, beberapa GB), `projects/*` (hasil kerja user), dan file yang sudah di-gitignore. Ketiga hal itu ada di disk tapi bukan bagian repo.
+- `projects/<job>/` adalah data user: hanya tambah file baru di dalamnya, jangan menimpa `source/video.mp4` atau output yang sudah ada.
