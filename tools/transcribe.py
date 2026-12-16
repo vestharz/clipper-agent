@@ -35,8 +35,8 @@ def transcript_source(project):
     return source if isinstance(source, dict) else None
 
 
-def should_transcribe(project, model, force=False):
-    """False hanya bila transcript/words.json yakin berasal dari video dan model yang sama."""
+def should_transcribe(project, model, compute="int8", language=None, force=False):
+    """False hanya bila transcript/words.json yakin berasal dari video dan opsi ASR yang sama."""
     if force:
         return True
     words = project / "transcript" / "words.json"
@@ -46,7 +46,9 @@ def should_transcribe(project, model, force=False):
     video = project / "source" / "video.mp4"
     if source is None:  # transkrip versi lama: pakai waktu ubah sebagai bukti terakhir
         return words.stat().st_mtime < video.stat().st_mtime
-    return source.get("model") != model or source.get("sha256") != video_digest(video)
+    if (source.get("model"), source.get("compute"), source.get("language")) != (model, compute, language):
+        return True
+    return source.get("sha256") != video_digest(video)
 
 
 def write_json(path, data):
@@ -102,7 +104,7 @@ def transcribe(project, model="large-v3", compute="int8", language=None):
     data = {"model": model, "compute": compute, "device": device, "language": lang,
             "timed_words": len(timed), "words": words, "segments": segments,
             "seconds": seconds,
-            "source": {"sha256": video_digest(video), "model": model, "compute": compute}}
+            "source": {"sha256": video_digest(video), "model": model, "compute": compute, "language": language}}
     write_json(out / "words.json", data)
     (out / "lang.txt").write_text(lang + "\n", encoding="utf-8")
 
@@ -129,7 +131,7 @@ def main():
     video = project / "source" / "video.mp4"
     if not video.exists():
         sys.exit(f"tidak ada {video}; jalankan fetch_video.py dulu")
-    if not should_transcribe(project, a.model, force=not a.resume):
+    if not should_transcribe(project, a.model, a.compute, a.language, force=not a.resume):
         print(json.dumps({"resumed": True, "model": a.model,
                           "words_json": str(project / "transcript" / "words.json")}, ensure_ascii=False))
         return

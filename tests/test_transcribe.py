@@ -55,6 +55,14 @@ def test_resume_reruns_when_the_video_or_the_model_changed(project, local_video)
     assert transcribe.should_transcribe(project, "large-v3") is True
 
 
+def test_resume_reruns_when_the_asr_options_changed(project, local_video):
+    fake_transcript(project, local_video)
+
+    assert transcribe.should_transcribe(project, "large-v3", "float16") is True
+    assert transcribe.should_transcribe(project, "large-v3", "int8", "ja") is True
+    assert transcribe.should_transcribe(project, "large-v3", "int8", None) is False
+
+
 def test_force_ignores_a_matching_transcript(project, local_video):
     fake_transcript(project, local_video)
 
