@@ -1,7 +1,9 @@
 """transcribe: resume yang aman, tulis atomik, dan import tanpa torch."""
 import importlib.util
 import json
+import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -69,17 +71,47 @@ def test_force_ignores_a_matching_transcript(project, local_video):
     assert transcribe.should_transcribe(project, "large-v3", force=True) is True
 
 
-def test_resume_without_transcript_runs(project, local_video):
+def test_resume_without_transcript_runs(tmp_path):
+    assert transcribe.should_transcribe(tmp_path, "large-v3") is True
+
+
+def test_legacy_transcript_without_source_uses_mtime(project, local_video):
+    path = words_file(project)
+    path.write_text(json.dumps({"words": []}), encoding="utf-8")
+    local_video.write_bytes(b"fixture video v2")
+
+    older = local_video.stat().st_mtime - 100
+    os.utime(path, (older, older))
+    assert transcribe.should_transcribe(project, "large-v3") is True
+
+    newer = local_video.stat().st_mtime + 100
+    os.utime(path, (newer, newer))
+    assert transcribe.should_transcribe(project, "large-v3") is False
+
+
+@pytest.mark.parametrize("broken", ["null", "[]", "bukan json"])
+def test_malformed_words_json_falls_back_to_mtime(project, local_video, broken):
+    path = words_file(project)
+    path.write_text(broken, encoding="utf-8")
+    older = local_video.stat().st_mtime - 100
+    os.utime(path, (older, older))
+
+    assert transcribe.transcript_source(project) is None
     assert transcribe.should_transcribe(project, "large-v3") is True
 
 
-def test_write_json_leaves_no_partial_file(tmp_path):
+def test_write_json_keeps_the_old_file_when_replace_fails(tmp_path, monkeypatch):
     target = tmp_path / "words.json"
     transcribe.write_json(target, {"a": 1})
-    transcribe.write_json(target, {"b": 2})
 
-    assert json.loads(target.read_text(encoding="utf-8")) == {"b": 2}
-    assert [p.name for p in tmp_path.iterdir()] == ["words.json"]
+    def boom(self, other):
+        raise OSError("disk penuh")
+
+    monkeypatch.setattr(Path, "replace", boom)
+    with pytest.raises(OSError):
+        transcribe.write_json(target, {"b": 2})
+
+    assert json.loads(target.read_text(encoding="utf-8")) == {"a": 1}
 
 
 @pytest.mark.skipif(importlib.util.find_spec("torch") is not None, reason="torch terpasang")

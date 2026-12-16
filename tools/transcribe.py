@@ -26,12 +26,12 @@ def video_digest(path):
 
 
 def transcript_source(project):
-    """Fingerprint video+model yang tersimpan di words.json, atau None untuk transkrip lama."""
+    """Fingerprint video+opsi ASR yang tersimpan di words.json, atau None untuk transkrip lama."""
     try:
         data = json.loads((project / "transcript" / "words.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    source = data.get("source")
+    source = data.get("source") if isinstance(data, dict) else None
     return source if isinstance(source, dict) else None
 
 
@@ -66,6 +66,8 @@ def transcribe(project, model="large-v3", compute="int8", language=None):
     video = project / "source" / "video.mp4"
     out = project / "transcript"
     out.mkdir(exist_ok=True)
+    # Hash sebelum ASR: video yang diganti saat proses berjalan tidak boleh dianggap sumber kata-kata ini.
+    source_sha = video_digest(video)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     if device == "cpu":
         print("PERINGATAN: CUDA tidak tersedia, memakai CPU (jauh lebih lambat)", file=sys.stderr)
@@ -101,11 +103,8 @@ def transcribe(project, model="large-v3", compute="int8", language=None):
 
     segments = [{"id": i + 1, "start": round(s["start"], 3), "end": round(s["end"], 3),
                  "text": s["text"].strip()} for i, s in enumerate(aligned["segments"])]
-    data = {"model": model, "compute": compute, "device": device, "language": lang,
-            "timed_words": len(timed), "words": words, "segments": segments,
-            "seconds": seconds,
-            "source": {"sha256": video_digest(video), "model": model, "compute": compute, "language": language}}
-    write_json(out / "words.json", data)
+    # words.json adalah penanda resume: tulis berkas turunannya dulu supaya run yang mati di tengah
+    # tidak membuat resume melewati lang.txt/transcript.md yang belum diperbarui.
     (out / "lang.txt").write_text(lang + "\n", encoding="utf-8")
 
     md = [f"# Transkrip ({lang}, {len(timed)} kata bertimestamp)", "",
@@ -113,6 +112,12 @@ def transcribe(project, model="large-v3", compute="int8", language=None):
     for s in segments:
         md.append(f"[{s['id']}] {fmt(s['start'])}-{fmt(s['end'])}  {s['text']}")
     (out / "transcript.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+
+    data = {"model": model, "compute": compute, "device": device, "language": lang,
+            "timed_words": len(timed), "words": words, "segments": segments,
+            "seconds": seconds,
+            "source": {"sha256": source_sha, "model": model, "compute": compute, "language": language}}
+    write_json(out / "words.json", data)
     print(json.dumps({"language": lang, "segments": len(segments), "timed_words": len(timed),
                       "device": device, "model": model, "seconds": seconds}, ensure_ascii=False))
 
@@ -124,7 +129,7 @@ def main():
     ap.add_argument("--compute", default="int8")
     ap.add_argument("--language", default=None, help="kode bahasa (id/en/ja/…); kosong = deteksi otomatis")
     ap.add_argument("--resume", action=argparse.BooleanOptionalAction, default=True,
-                    help="lewati transkripsi bila words.json berasal dari video+model yang sama")
+                    help="lewati transkripsi bila words.json cocok dengan video, model, compute, dan language")
     a = ap.parse_args()
 
     project = a.project.resolve()

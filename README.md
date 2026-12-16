@@ -30,7 +30,7 @@ Set-ExecutionPolicy -Scope Process Bypass
 .\doctor.ps1
 ```
 
-Model (`large-v3` ±2,9 GB, alignment per bahasa ±1,2 GB) dan cache torch disimpan di `D:\AI\clipper-caption-Hermes\cache`, bukan di `C:\Users\<user>\.cache`. `tools/transcribe.py` menetapkan `HF_HOME`, `TORCH_HOME`, dan `UV_CACHE_DIR` sendiri sebelum torch diimpor, jadi tidak ada variabel global yang berubah. Untuk `uv pip sync` manual, set dulu:
+Model (`large-v3` ±2,9 GB, alignment per bahasa ±1,2 GB) dan cache torch disimpan di `D:\AI\clipper-caption-Hermes\cache`, bukan di `C:\Users\<user>\.cache`. `tools/transcribe.py` mengisi `HF_HOME`, `TORCH_HOME`, dan `UV_CACHE_DIR` dengan nilai default itu sebelum torch diimpor (variabel yang sudah ada di shell tidak ditimpa), jadi tidak ada variabel global yang berubah. Untuk `uv pip sync` manual, set dulu:
 
 ```powershell
 $env:UV_CACHE_DIR = 'D:\AI\clipper-caption-Hermes\cache\uv'
