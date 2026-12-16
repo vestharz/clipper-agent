@@ -7,7 +7,15 @@ import sys
 from pathlib import Path
 
 from approve_cues import fingerprint
+from auto_crop import best_center
 from common import crop_box, parse_selection
+
+
+def crop_spec(c, meta, video: Path) -> str:
+    """'auto' -> pusat X terbaik dari analisis frame; spesifikasi lain apa adanya."""
+    if c["crop"] != "auto":
+        return c["crop"]
+    return str(best_center(video, c["start"], c["end"], meta["width"], meta["height"]))
 
 
 def esc_filter_path(path: Path) -> str:
@@ -78,7 +86,7 @@ def render(project: Path, clip_id: str, encoder: str) -> Path:
         base_filter = ("scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,"
                        "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=0x16191f,setsar=1,")
     else:
-        cw, ch, x, y = crop_box(meta["width"], meta["height"], c["crop"])
+        cw, ch, x, y = crop_box(meta["width"], meta["height"], crop_spec(c, meta, project / meta["file"]))
         shape = f"crop={cw}x{ch}+{x}+{y}"
         base_filter = f"crop={cw}:{ch}:{x}:{y},scale=1080:1920:flags=lanczos,setsar=1,"
     out = project / "output" / f"{clip_id}_9x16.mp4"

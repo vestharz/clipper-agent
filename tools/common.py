@@ -67,12 +67,12 @@ def parse_selection(path):
         c.setdefault("credit", "")
         c.setdefault("highlight", "word")
         c.setdefault("cap_margin", "560")
-        if c["crop"] not in ("center", "left", "right", "fit"):
+        if c["crop"] not in ("center", "left", "right", "fit", "auto"):
             try:
                 if not math.isfinite(float(c["crop"])):
                     raise ValueError
             except ValueError:
-                raise ValueError(f"{cid}: crop harus center, left, right, fit, atau koordinat X piksel") from None
+                raise ValueError(f"{cid}: crop harus center, left, right, fit, auto, atau koordinat X piksel") from None
         if c["translate"] not in ("none", "", "-", "id", "en"):
             raise ValueError(f"{cid}: translate harus none, id, atau en")
         if c["highlight"] not in ("word", "off"):
