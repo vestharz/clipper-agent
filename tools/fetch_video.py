@@ -1,14 +1,41 @@
 """Unduh video dari link ke <project>/source dan catat metadata + kredit."""
 import argparse
 import json
+import math
 import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 
-def run(cmd, **kw):
-    return subprocess.run(cmd, check=True, capture_output=True, text=True, encoding="utf-8", **kw)
+def run(cmd):
+    done = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if done.returncode:
+        sys.exit(f"{cmd[0]} gagal (exit {done.returncode}): {done.stderr.strip()}")
+    return done
+
+
+def probe(path):
+    return json.loads(run(["ffprobe", "-v", "error", "-show_streams", "-show_format",
+                           "-of", "json", str(path)]).stdout)
+
+
+def normalize(src, dest):
+    streams = probe(src)["streams"]
+    video = next((s for s in streams if s["codec_type"] == "video"
+                  and not s.get("disposition", {}).get("attached_pic")), None)
+    audio = next((s for s in streams if s["codec_type"] == "audio"), None)
+    if video is None or audio is None:
+        sys.exit("Sumber harus punya video dan audio.")
+    rotated = any(side.get("rotation", 0) for side in video.get("side_data_list", []))
+    compatible = (video["codec_name"] == "h264" and video.get("pix_fmt") == "yuv420p"
+                  and audio["codec_name"] == "aac" and not rotated)
+    transcode = ["-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p",
+                 "-c:a", "aac", "-b:a", "192k"]
+    run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
+         "-map", f"0:{video['index']}", "-map", f"0:{audio['index']}",
+         *(["-c", "copy"] if compatible else transcode), "-movflags", "+faststart", str(dest)])
+    return "copy" if compatible else "transcode"
 
 
 def main():
@@ -29,34 +56,36 @@ def main():
 
     info = run(["yt-dlp", "--js-runtimes", "node", "--no-playlist", "--skip-download",
                 "--print", "TITLE:%(title)s", "--print", "UPLOADER:%(uploader)s",
-                "--print", "LICENSE:%(license)s", a.url]).stdout.splitlines()
+                "--print", "LICENSE:%(license)s", "--", a.url]).stdout.splitlines()
     fields = dict(line.split(":", 1) for line in info if ":" in line)
     downloads.mkdir(exist_ok=True)
     run(["yt-dlp", "--js-runtimes", "node", "--no-playlist",
          "-f", "bv*[height<=1080]+ba/b[height<=1080]",
-         "-o", str(downloads / "source.%(ext)s"), a.url])
+         "-o", str(downloads / "source.%(ext)s"), "--", a.url])
     candidates = [p for p in downloads.iterdir() if p.is_file() and not p.name.endswith(".part")]
     if len(candidates) != 1:
         sys.exit(f"Diharapkan satu file unduhan, ketemu {len(candidates)}: {candidates}")
-    run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(candidates[0]),
-         "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p",
-         "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(source / "video.part.mp4")])
-    (source / "video.part.mp4").replace(video)
+    tmp = source / "video.part.mp4"
+    try:
+        mode = normalize(candidates[0], tmp)
+        data = probe(tmp)
+        v = next((s for s in data["streams"] if s["codec_type"] == "video"), None)
+        duration = float(data["format"].get("duration", "nan"))
+        has_audio = any(s["codec_type"] == "audio" for s in data["streams"])
+        if not (v and 0 < duration < math.inf and has_audio):
+            sys.exit("Video tidak punya gambar, durasi valid, atau audio; file MP4 tidak dipertahankan.")
+        tmp.replace(video)
+    finally:
+        tmp.unlink(missing_ok=True)
 
-    probe = run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(video)]).stdout
-    data = json.loads(probe)
-    v = next(s for s in data["streams"] if s["codec_type"] == "video")
     num, den = (v.get("avg_frame_rate") or "0/1").split("/")
-    has_audio = any(s["codec_type"] == "audio" for s in data["streams"])
-    if float(data["format"]["duration"]) <= 0 or not has_audio:
-        video.unlink(missing_ok=True)
-        sys.exit("Video tidak punya durasi valid atau audio; file MP4 tidak dipertahankan.")
+    print(f"Normalisasi sumber: {mode}", file=sys.stderr)
     meta = {
         "url": a.url,
         "title": fields.get("TITLE", ""),
         "uploader": fields.get("UPLOADER", ""),
         "license": fields.get("LICENSE", ""),
-        "duration": float(data["format"]["duration"]),
+        "duration": duration,
         "width": int(v["width"]),
         "height": int(v["height"]),
         "fps": round(float(num) / float(den), 3) if float(den) else 0,
@@ -64,7 +93,7 @@ def main():
         "file": str(video.relative_to(project)),
         "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
-    assert meta["duration"] > 0 and meta["has_audio"], "video tanpa audio: transkrip tidak mungkin"
+
     (source / "meta.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(meta, indent=1, ensure_ascii=False))
 

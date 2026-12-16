@@ -23,12 +23,13 @@ def build(project: Path, clip_id: str, show: bool = False) -> Path:
                  "Geser in/out ke batas kata (lihat transcript/words.json).")
 
     tr_file = project / "captions" / f"{clip_id}.translate.txt"
-    if c["translate"] not in ("none", "", "-") and not tr_file.exists():
-        sys.exit(f"{clip_id}: translate={c['translate']} tapi {tr_file.name} belum ada. "
-                 "Isi satu baris terjemahan per cue (jumlah baris harus sama).")
+    translate = c["translate"] not in ("none", "", "-")
     for cue in cues:
         cue["source_text"] = cue["text"]
-    if tr_file.exists():
+    if translate:
+        if not tr_file.exists():
+            sys.exit(f"{clip_id}: translate={c['translate']} tapi {tr_file.name} belum ada. "
+                     "Isi satu baris terjemahan per cue (jumlah baris harus sama).")
         lines = read_translation(tr_file)
         if len(lines) != len(cues):
             sys.exit(f"{clip_id}: {tr_file.name} berisi {len(lines)} baris, cue-nya {len(cues)}. "
@@ -53,7 +54,7 @@ def build(project: Path, clip_id: str, show: bool = False) -> Path:
                                crop=c["crop"], source_width=src_w, source_height=src_h,
                                credit=c.get("credit", "")),
                       encoding="utf-8")
-    unit = "karakter" if lang in ("ja", "zh") and not tr_file.exists() else "kata"
+    unit = "karakter" if lang in ("ja", "zh") and not translate else "kata"
     sizes = [len(x["text"]) if unit == "karakter" else len(x["text"].split()) for x in cues]
     if show:
         scores = [w.get("score") for w in data["words"]

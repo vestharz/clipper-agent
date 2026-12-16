@@ -71,6 +71,17 @@ $env:HF_HUB_DISABLE_SYMLINKS = '1'
 & $py tools\render_clip.py projects\contoh-job clip01 --encoder nvenc
 ```
 
+Video H.264/yuv420p + AAC tanpa rotasi cukup disalin ke kontainer MP4 (`copy`); format lain dinormalisasi dengan `transcode`. Render hanya masuk `output/` setelah FFmpeg bisa mendekode hasilnya penuh dan ffprobe mengonfirmasi resolusi, audio, dan durasi. Jika tidak ada font fallback untuk karakter caption, perbaiki font lalu render ulang.
+
+## Tes (tanpa model atau GPU)
+```powershell
+uv run --no-project --python 3.11 --with-requirements requirements-test.txt ruff check .
+uv run --no-project --python 3.11 --with-requirements requirements-test.txt python tools/common.py
+uv run --no-project --python 3.11 --with-requirements requirements-test.txt python -m pytest -q -rs
+```
+
+Tes media memakai FFmpeg/ffprobe dengan libx264 dan libass serta fixture sintetis. GitHub Actions menjalankannya di Windows, tanpa mengunduh video atau model.
+
 ## Bahasa
 - ID/EN: caption sesuai audio; terjemahan hanya jika diminta.
 - Bahasa lain: agent bertanya dulu, terjemahkan ke ID atau EN.

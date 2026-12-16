@@ -14,4 +14,4 @@ lang: en
 translate: none
 ```
 
-Crop: `center`, `left`, `right`, atau koordinat X pusat (piksel sumber). `translate`: `none`, `id`, atau `en`. Jangan tambahkan komentar inline pada baris key/value.
+Crop: `center`, `left`, `right`, `fit`, atau koordinat X pusat (piksel sumber). `translate`: `none`, `id`, atau `en`. Komentar ` # ...` boleh ditambahkan pada opsi, tetapi di `title`, `comment`, dan `credit` tanda `#` adalah bagian dari teks.

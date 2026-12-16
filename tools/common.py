@@ -1,4 +1,5 @@
 """Urutkan kata hasil alignment menjadi baris frasa bahasa Inggris/Indonesia."""
+import math
 import re
 from pathlib import Path
 
@@ -40,13 +41,22 @@ def parse_selection(path):
             continue
         if current and not line.startswith("#") and ":" in line:
             key, _, value = line.partition(":")
-            if key.strip().lower() in KEYS:
-                clips[current][key.strip().lower()] = value.strip()
-    assert clips, f"tidak ada blok '## clip' di {path}"
+            key = key.strip().lower()
+            if key in KEYS:
+                if key not in ("title", "comment", "credit"):
+                    value = re.split(r"\s+#", value, maxsplit=1)[0]
+                clips[current][key] = value.strip()
+    if not clips:
+        raise ValueError(f"tidak ada blok '## clip' di {path}")
     for cid, c in clips.items():
-        assert "in" in c and "out" in c, f"{cid}: butuh 'in' dan 'out'"
-        c["start"], c["end"] = parse_time(c["in"]), parse_time(c["out"])
-        assert c["end"] > c["start"], f"{cid}: out harus setelah in"
+        if "in" not in c or "out" not in c:
+            raise ValueError(f"{cid}: butuh 'in' dan 'out'")
+        try:
+            c["start"], c["end"] = parse_time(c["in"]), parse_time(c["out"])
+        except ValueError as exc:
+            raise ValueError(f"{cid}: waktu in/out tidak valid: {c['in']} - {c['out']}") from exc
+        if not (0 <= c["start"] < c["end"] < math.inf):
+            raise ValueError(f"{cid}: waktu harus berhingga, in >= 0, dan out harus setelah in")
         c.setdefault("crop", "center")
         c.setdefault("lang", "auto")
         c.setdefault("translate", "none")
@@ -54,15 +64,23 @@ def parse_selection(path):
         c.setdefault("title", "")
         c.setdefault("comment", "")
         c.setdefault("credit", "")
+        if c["crop"] not in ("center", "left", "right", "fit"):
+            try:
+                if not math.isfinite(float(c["crop"])):
+                    raise ValueError
+            except ValueError:
+                raise ValueError(f"{cid}: crop harus center, left, right, fit, atau koordinat X piksel") from None
+        if c["translate"] not in ("none", "", "-", "id", "en"):
+            raise ValueError(f"{cid}: translate harus none, id, atau en")
     return clips
 
 
 def ass_time(seconds):
     """Detik -> 'h:mm:ss.cc' untuk file .ass."""
-    seconds = max(seconds, 0.0)
-    h, rest = divmod(seconds, 3600)
+    whole, cs = divmod(round(max(seconds, 0.0) * 100), 100)
+    h, rest = divmod(whole, 3600)
     m, s = divmod(rest, 60)
-    return f"{int(h)}:{int(m):02d}:{s:05.2f}"
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
 def ass_text(text):
