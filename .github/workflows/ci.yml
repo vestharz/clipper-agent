@@ -36,4 +36,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           uv run --no-project --python 3.11 --with-requirements requirements-test.txt python tools/common.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          uv run --no-project --python 3.11 --with-requirements requirements-test.txt python -m pytest -q -rs
+          $out = uv run --no-project --python 3.11 --with-requirements requirements-test.txt python -m pytest -q -rs 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) { Write-Output $out; exit $LASTEXITCODE }
+          Write-Output $out
+          # Runner ini punya FFmpeg: tes media yang ter-skip berarti regresi environment, bukan alasan.
+          if ($out -match '\d+ skipped') { throw "Media tests were skipped on a runner that has FFmpeg" }
