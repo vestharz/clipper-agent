@@ -1,0 +1,400 @@
+"""Urutkan kata hasil alignment menjadi baris frasa bahasa Inggris/Indonesia."""
+import re
+from pathlib import Path
+
+KEYS = ("in", "out", "title", "comment", "credit", "crop", "lang", "translate", "show_comment")
+
+
+def parse_time(value):
+    """'72.4' | '1:12.4' | '00:01:12.400' -> detik (float)."""
+    parts = value.strip().split(":")
+    if len(parts) == 1:
+        return float(parts[0])
+    if len(parts) == 2:
+        return int(parts[0]) * 60 + float(parts[1])
+    h, m, s = parts
+    return int(h) * 3600 + int(m) * 60 + float(s)
+
+
+def parse_selection(path):
+    """Blok '## clip01' berisi baris 'key: value'. Return {clip_id: dict}.
+
+    Bila file memakai pagar kode (```), hanya isi di dalam pagar yang
+    dibaca — baris penjelasan sesudah pagar tidak boleh menimpa nilai
+    (mis. kalimat yang dimulai 'Crop: ...'). File tanpa pagar dibaca
+    utuh seperti sebelumnya.
+    """
+    raw_lines = Path(path).read_text(encoding="utf-8").splitlines()
+    has_fence = any(l.strip().startswith("```") for l in raw_lines)
+    clips, current, in_fence = {}, None, False
+    for raw in raw_lines:
+        if raw.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if has_fence and not in_fence:
+            continue
+        line = raw.strip()
+        if line.startswith("## "):
+            current = line[3:].strip()
+            clips[current] = {}
+            continue
+        if current and not line.startswith("#") and ":" in line:
+            key, _, value = line.partition(":")
+            if key.strip().lower() in KEYS:
+                clips[current][key.strip().lower()] = value.strip()
+    assert clips, f"tidak ada blok '## clip' di {path}"
+    for cid, c in clips.items():
+        assert "in" in c and "out" in c, f"{cid}: butuh 'in' dan 'out'"
+        c["start"], c["end"] = parse_time(c["in"]), parse_time(c["out"])
+        assert c["end"] > c["start"], f"{cid}: out harus setelah in"
+        c.setdefault("crop", "center")
+        c.setdefault("lang", "auto")
+        c.setdefault("translate", "none")
+        c.setdefault("show_comment", "no")
+        c.setdefault("title", "")
+        c.setdefault("comment", "")
+        c.setdefault("credit", "")
+    return clips
+
+
+def ass_time(seconds):
+    """Detik -> 'h:mm:ss.cc' untuk file .ass."""
+    seconds = max(seconds, 0.0)
+    h, rest = divmod(seconds, 3600)
+    m, s = divmod(rest, 60)
+    return f"{int(h)}:{int(m):02d}:{s:05.2f}"
+
+
+def ass_text(text):
+    """Brace adalah override ASS; kurung kurawal diganti agar caption aman."""
+    return text.replace("\\", "\\\\").replace("{", "(").replace("}", ")").replace("\n", "\\N")
+
+
+SENTENCE_END = (".", "!", "?", "。", "！", "？", "…")
+
+
+def build_cues(words, start, end, lang="en", min_words=3, max_words=6, max_chars=44,
+               max_gap=0.5, max_dur=4.0):
+    """Gabung kata jadi cue 3-6 kata; utamakan potong di akhir kalimat, hindari kata yatim."""
+    compact = lang == "zh"
+    if compact:
+        min_words, max_words, max_chars = 4, 14, 20
+    rows = []
+    for w in words:
+        if w.get("start") is None or w.get("end") is None:
+            continue
+        ws, we = max(w["start"], start), min(w["end"], end)
+        text = (w.get("word") or "").strip()
+        if text and we > ws:
+            rows.append({"word": text, "start": ws, "end": we})
+    if lang == "ja":
+        return ja_cues(rows, start, max_gap, max_dur)
+
+    # 1) pecah di akhir kalimat atau jeda panjang
+    chunks, cur = [], []
+    for i, r in enumerate(rows):
+        cur.append(r)
+        nxt = rows[i + 1] if i + 1 < len(rows) else None
+        gap = (nxt["start"] - r["end"]) if nxt else 99.0
+        if nxt is None or gap > max_gap or r["word"].endswith(SENTENCE_END):
+            chunks.append(cur)
+            cur = []
+    if cur:
+        chunks.append(cur)
+
+    # 2) potongan < min_words tidak boleh berdiri sendiri: akhir kalimat ikut potongan
+    #    sebelumnya, sisanya ("So", "And") ikut potongan sesudahnya. Langkah 3 memecah lagi.
+    merged, carry = [], []
+    for ch in chunks:
+        ch = carry + ch
+        carry = []
+        if len(ch) >= min_words:
+            merged.append(ch)
+        elif merged and ch[-1]["word"].endswith(SENTENCE_END):
+            merged[-1] = merged[-1] + ch
+        else:
+            carry = ch
+    if carry:
+        if merged:
+            merged[-1] = merged[-1] + carry
+        else:
+            merged.append(carry)
+
+    # 3) pecah potongan panjang jadi bagian yang hampir sama, tiap bagian tetap >= min_words
+    groups = []
+    for ch in merged:
+        chars = sum(len(x["word"]) + 1 for x in ch)
+        parts = max(-(-len(ch) // max_words), 1)
+        if -(-chars // max_chars) > parts and len(ch) // -(-chars // max_chars) >= min_words:
+            parts = -(-chars // max_chars)
+        size, extra = divmod(len(ch), parts)
+        pos = 0
+        for k in range(parts):
+            take = size + (1 if k < extra else 0)
+            groups.append(ch[pos:pos + take])
+            pos += take
+
+    # 4) pecah grup di jeda diam panjang (>2 dtk antar kata): caption tidak
+    #    boleh menggantung melewati diam panjang hanya karena pengelompokan
+    #    kata. Hasil pecah boleh < min_words; waktu kata tidak berubah.
+    split_groups = []
+    for g in groups:
+        part = [g[0]]
+        for prev_w, w in zip(g, g[1:]):
+            if w["start"] - prev_w["end"] > 2.0:
+                split_groups.append(part)
+                part = []
+            part.append(w)
+        split_groups.append(part)
+    groups = split_groups
+
+    cues = []
+    for i, g in enumerate(groups):
+        text = ("" if compact else " ").join(x["word"] for x in g)
+        limit = groups[i + 1][0]["start"] if i + 1 < len(groups) else end
+        # durasi minimum 0,6 s supaya cue pendek tidak berkedip, tapi tidak menabrak cue berikutnya
+        cue_end = min(max(g[-1]["end"], g[0]["start"] + 0.6), limit, end)
+        cues.append({"start": round(g[0]["start"] - start, 3),
+                     "end": round(cue_end - start, 3),
+                     "text": text})
+    return cues
+
+
+def ja_cues(rows, start, max_gap, max_dur):
+    """Gabung frasa BudouX tanpa membelah token WhisperX."""
+    if not rows:
+        return []
+    from itertools import accumulate
+    import budoux
+
+    text = "".join(r["word"] for r in rows)
+    phrases = budoux.load_default_japanese_parser().parse(text)
+    cuts = set(accumulate(map(len, phrases)))
+    # shortcut: target panjang/waktu lunak; satu frasa panjang tidak dibelah.
+    units, lo, offset = [], 0, 0
+    for hi, row in enumerate(rows, 1):
+        offset += len(row["word"])
+        if offset in cuts or row["word"].endswith(SENTENCE_END) or hi == len(rows):
+            units.append({"text": "".join(r["word"] for r in rows[lo:hi]),
+                          "start": rows[lo]["start"], "end": row["end"]})
+            lo = hi
+
+    cues = []
+    cur = units[0].copy()
+    for unit in units[1:]:
+        if (cur["text"].endswith(SENTENCE_END) or unit["start"] - cur["end"] > max_gap
+                or ((len(cur["text"] + unit["text"]) > 22 or unit["end"] - cur["start"] > max_dur)
+                    and cur["end"] - cur["start"] >= 0.7)):
+            cues.append(cur)
+            cur = unit.copy()
+        else:
+            cur["text"] += unit["text"]
+            cur["end"] = unit["end"]
+    cues.append(cur)
+    for cue in cues:
+        for key in ("start", "end"):
+            cue[key] = round(cue[key] - start, 3)
+    return cues
+
+
+def boundary_report(words, start, end):
+    """Laporkan apakah potongan klip memotong kata, dan apakah kalimat terakhir selesai."""
+    timed = [w for w in words if w.get("start") is not None and w.get("end") is not None and w["word"].strip()]
+    cut_in = [w["word"].strip() for w in timed if w["start"] < start < w["end"]]
+    cut_out = [w["word"].strip() for w in timed if w["start"] < end < w["end"]]
+    last = [w for w in timed if w["end"] <= end + 0.001]
+    last_word = last[-1]["word"].strip() if last else ""
+    return {"cut_at_in": cut_in, "cut_at_out": cut_out,
+            "last_word": last_word,
+            "sentence_end": last_word.endswith(SENTENCE_END)}
+
+
+def crop_box(width, height, spec):
+    """Ambil kotak 9:16 dari frame sumber. spec: center|left|right|<piksel-x pusat>."""
+    if spec in ("center", "left", "right"):
+        center = {"center": width / 2, "left": width * 0.25, "right": width * 0.75}[spec]
+    else:
+        center = float(spec)
+    cw, ch = 2 * round(height * 9 / 32), height
+    if cw > width:  # sumber sangat sempit: crop vertikal agar rasio tetap 9:16
+        cw, ch = width, 2 * round((width * 16 / 9) / 2)
+    x = min(max(round(center - cw / 2), 0), width - cw)
+    y = (height - ch) // 2
+    for name, val in (("cw", cw), ("ch", ch), ("x", x), ("y", y)):
+        assert val >= 0, f"crop {name} negatif: {val}"
+    return cw, ch, x, y
+
+
+def letterbox_margins(width=1920, height=1080):
+    """MarginV (Cap, Note) untuk mode letterbox (`crop: fit`).
+
+    `render_clip.py` menskalakan sumber ke dalam kanvas 1080x1920 lalu
+    mem-pad di tengah, jadi area video berbagi=(1920-disp_h)/2 .. +disp_h.
+    Posisi dihitung relatif terhadap tepi gambar, bukan angka tetap dari
+    dasar layar:
+    - Caption (`Cap`, Alignment=8/atas-tengah): MarginV = tepi bawah video
+      + 24px, jadi blok caption selalu mulai tepat 24px di bawah gambar
+      untuk cue satu maupun dua baris (Alignment atas menambatkan tepi
+      ATAS blok, bukan bawahnya). Untuk 16:9 tepi bawah video di y=1264,
+      jadi MarginV=1288. Blok dua baris (±190px) berakhir di y≈1478,
+      di atas garis 78% layar (y=1497).
+    - Komentar dan kredit (style `Note`, Alignment=8) ditaruh di pita atas,
+      di antara judul (MarginV=240) dan tepi atas gambar.
+    Return None bila penempatan itu tidak muat (pita terlalu sempit, atau
+    blok dua baris tidak berakhir di atas 78% layar — sumber sudah
+    mendekati 9:16) — layout crop penuh dipakai apa adanya.
+    """
+    canvas_w, canvas_h = 1080, 1920
+    scale = min(canvas_w / width, canvas_h / height)
+    disp_h = 2 * round(height * scale / 2)  # ffmpeg: force_divisible_by=2
+    video_top = (canvas_h - disp_h) // 2
+    video_bottom = video_top + disp_h
+    caption_h = 190  # maks 2 baris @fontsize 78 (±95px/baris)
+    cap_top = video_bottom + 24  # jarak minimal dari tepi bawah gambar
+    if (video_top < 200 or cap_top + caption_h > int(canvas_h * 0.78)):
+        return None
+    note_margin = 240 + (video_top - 240) // 2
+    return cap_top, note_margin
+
+
+def ass_file(cues, title="", comment="", show_comment=False, title_seconds=3.5,
+             crop="center", source_width=None, source_height=None, credit=""):
+    # Default (crop penuh): Cap MarginV 560 menaruh teks di ~65-70% tinggi
+    # frame 1920; Note/kredit di atasnya (800) agar tidak menutup muka.
+    # Letterbox (`fit`): caption Alignment=8 dengan MarginV = tepi bawah
+    # gambar + 24px (relatif, bukan angka tetap dari dasar layar);
+    # komentar/kredit di pita atas (Alignment 8, MarginV ~448 untuk 16:9).
+    cap_margin, cap_align, note_margin, note_align = 560, 2, 800, 2
+    if crop == "fit":
+        margins = letterbox_margins(source_width or 1920, source_height or 1080)
+        if margins:
+            cap_margin, note_margin = margins
+            cap_align = note_align = 8
+    head = [
+        "[Script Info]",
+        "ScriptType: v4.00+",
+        "PlayResX: 1080",
+        "PlayResY: 1920",
+        "WrapStyle: 0",
+        "ScaledBorderAndShadow: yes",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
+        "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        # kuning = &HBBGGRR. MarginV caption default 560; letterbox: lihat letterbox_margins.
+        f"Style: Cap,Arial,78,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,1,0,1,7,3,{cap_align},60,60,{cap_margin},1",
+        # Judul selalu 12,5% dari atas; komentar/kredit di atas caption (crop) atau di pita atas (letterbox).
+        "Style: Title,Arial,66,&H0000E5FF,&H0000E5FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,3,6,0,8,55,55,240,1",
+        f"Style: Note,Arial,40,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,3,5,0,{note_align},55,55,{note_margin},1",
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ]
+    events = []
+    if title:
+        events.append(f"Dialogue: 1,{ass_time(0)},{ass_time(title_seconds)},Title,,0,0,0,,{ass_text(title)}")
+    # Komentar dan kredit berbagi style Note, ditumpuk vertikal dalam satu
+    # event (\N) supaya tidak saling menimpa; tampil bersama judul.
+    note_lines = []
+    if comment and show_comment:
+        note_lines.append(ass_text(comment))
+    if credit:
+        note_lines.append(ass_text(credit))
+    if note_lines:
+        sep = "\\N"
+        events.append(f"Dialogue: 1,{ass_time(0)},{ass_time(title_seconds)},Note,,0,0,0,,{sep.join(note_lines)}")
+    for c in cues:
+        events.append(f"Dialogue: 0,{ass_time(c['start'])},{ass_time(c['end'])},Cap,,0,0,0,,{ass_text(c['text'])}")
+    assert events, "tidak ada cue maupun judul untuk ditulis"
+    return "\n".join(head + events) + "\n"
+
+
+def read_translation(path):
+    lines = [l.strip() for l in Path(path).read_text(encoding="utf-8").splitlines()]
+    return [l for l in lines if l]
+
+
+if __name__ == "__main__":
+    # self-check cepat: waktu, escaping, crop, cue
+    assert parse_time("1:12.5") == 72.5 and parse_time("00:01:12.400") == 72.4
+    assert ass_time(72.4) == "0:01:12.40"
+    assert "(" in ass_text("a{b}c")
+    assert crop_box(1920, 1080, "center")[:2] == (608, 1080)
+    assert crop_box(1080, 1920, "center") == (1080, 1920, 0, 0)
+    assert crop_box(1000, 1080, "center")[1] <= 1080
+    assert crop_box(500, 1080, "center")[1] == 888
+    assert crop_box(1920, 1080, "left")[2] == 176 and crop_box(1920, 1080, "9999")[2] == 1312
+    # letterbox (`fit`): Cap Alignment=8 di tepi bawah gambar+24 (1288 utk 16:9,
+    # blok 2 baris berakhir y=1478 < 78% layar=1497), Note di pita atas (8, 448).
+    assert letterbox_margins(1920, 1080) == (1288, 448)
+    assert letterbox_margins(1920, 1080)[0] + 190 <= int(1920 * 0.78)
+    assert letterbox_margins(1080, 1080) is None  # blok 2 baris melewati 78%: fallback
+    assert letterbox_margins(1080, 1920) is None  # tak ada pita: fallback crop penuh
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        fenced = Path(td) / "selection.md"
+        fenced.write_text("```text\n## clip01\nin: 00:00:00.000\nout: 00:00:10.000\n"
+                          "crop: fit\n```\nCrop: penjelasan sesudah pagar\n", encoding="utf-8")
+        assert parse_selection(fenced)["clip01"]["crop"] == "fit"
+        plain = Path(td) / "plain.md"
+        plain.write_text("## clip01\nin: 00:00:00.000\nout: 00:00:10.000\ncrop: left\n",
+                         encoding="utf-8")
+        assert parse_selection(plain)["clip01"]["crop"] == "left"
+    fit_ass = ass_file([{"start": 0.0, "end": 1.0, "text": "uji"}],
+                       crop="fit", source_width=1920, source_height=1080)
+    assert ",8,60,60,1288,1" in fit_ass and ",8,55,55,448,1" in fit_ass, fit_ass
+    plain_ass = ass_file([{"start": 0.0, "end": 1.0, "text": "uji"}], crop="center")
+    assert ",2,60,60,560,1" in plain_ass and ",2,55,55,800,1" in plain_ass, plain_ass
+    noted = ass_file([{"start": 0.0, "end": 1.0, "text": "uji"}], "Judul", "komentar",
+                     True, credit="NASA Goddard Space Flight Center")
+    assert "komentar\\NNASA Goddard Space Flight Center" in noted, noted
+    assert "komentar" not in ass_file([{"start": 0.0, "end": 1.0, "text": "uji"}],
+                                     "Judul", "komentar", False), "show_comment=no"
+    words = [{"word": w, "start": i * 0.3, "end": i * 0.3 + 0.25}
+             for i, w in enumerate("satu dua tiga empat lima enam tujuh".split())]
+    # 3-6 kata per cue, tidak ada kata yatim, utamakan potong di akhir kalimat
+    text = "one two three four five six seven. eight nine ten eleven twelve thirteen fourteen fifteen"
+    long = [{"word": w, "start": i * 0.3, "end": i * 0.3 + 0.25} for i, w in enumerate(text.split())]
+    lc = build_cues(long, 0.0, 99)
+    counts = [len(c["text"].split()) for c in lc]
+    assert all(3 <= n <= 6 for n in counts), [c["text"] for c in lc]
+    assert "seven." in [c["text"].split()[-1] for c in lc], [c["text"] for c in lc]
+    for a, b in zip(lc, lc[1:]):  # cue tidak menabrak cue berikutnya
+        assert a["end"] <= b["start"] + 0.001, (a, b)
+    so = [{"word": w, "start": i * 0.3 + (0.8 if i else 0), "end": i * 0.3 + (0.8 if i else 0) + 0.25}
+          for i, w in enumerate("So everything you do is related to water.".split())]
+    assert all(len(c["text"].split()) >= 3 for c in build_cues(so, 0, 99)), build_cues(so, 0, 99)
+    # jeda diam panjang di dalam grup memecah cue (caption hanya saat ada suara)
+    gapw = [{"word": "This?", "start": 0.0, "end": 0.3}, {"word": "Yes.", "start": 0.4, "end": 0.7},
+            {"word": "bit.", "start": 4.6, "end": 4.9}, {"word": "By", "start": 5.5, "end": 5.7},
+            {"word": "what?", "start": 5.8, "end": 6.1}]
+    gc = build_cues(gapw, 0, 99)
+    assert [c["text"] for c in gc] == ["This? Yes.", "bit. By what?"], gc
+    assert gc[0]["end"] <= 0.7 + 0.001 and gc[1]["start"] == 4.6, gc
+    cues = build_cues(words, 0.0, 2.1)
+    assert cues and all(c["end"] > c["start"] for c in cues), cues
+    part = build_cues(words, 0.6, 1.2)  # kata di luar rentang dibuang, waktu relatif ke in
+    assert part[0]["start"] == 0.0 and part[-1]["end"] <= 0.6, part
+    rep = boundary_report(long, 0.0, 4.4)
+    assert rep["sentence_end"] is False and rep["cut_at_out"], rep
+    assert boundary_report(long, 0.0, 2.0)["cut_at_out"] == ["seven."], boundary_report(long, 0.0, 2.0)
+    assert build_cues([{"word": "こん", "start": 0, "end": .2}, {"word": "にちは", "start": .2, "end": .5}],
+                      0, 1, lang="ja")[0]["text"] == "こんにちは"
+    # ja: cue tidak boleh memotong frasa BudouX; waktu dari token pertama/terakhir
+    s = "ウィキメディア財団の活動をほんの1分でお伝えしました。今日は天気がとても良いですね。"
+    jt = [{"word": ch, "start": i * 0.1, "end": i * 0.1 + 0.08} for i, ch in enumerate(s)]
+    import budoux
+    bounds, pos = {0}, 0
+    for ph in budoux.load_default_japanese_parser().parse(s):
+        pos += len(ph)
+        bounds.add(pos)
+    jc, pos = build_cues(jt, 0, 99, lang="ja"), 0
+    assert "".join(c["text"] for c in jc) == s, jc
+    for c in jc:
+        assert pos in bounds, (c, "cue mulai di tengah frasa")
+        assert c["start"] == round(jt[pos]["start"], 3), c
+        pos += len(c["text"])
+        assert pos in bounds and c["end"] == round(jt[pos - 1]["end"], 3), c
+    assert any(c["text"].endswith("。") for c in jc[:-1]), jc
+    print("common.py ok")

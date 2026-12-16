@@ -1,0 +1,17 @@
+# Batasan yang diketahui (MVP)
+
+- **Skor kandidat adalah penilaian editorial AI**, bukan prediksi views. User tetap yang memutuskan.
+- **GPU GTX 1660 6 GB:** large-v3 int8 sudah teruji dengan puncak VRAM ±3,5 GB (termasuk ±0,7 GB baseline desktop) untuk audio 60 detik. Video yang lebih panjang belum diukur; kalau kehabisan memori, pakai `--model medium`.
+- **Alignment per kata** butuh model wav2vec per bahasa (EN/ID/JA tersedia). Bahasa tanpa model alignment bisa gagal atau kembali ke timestamp per segmen.
+- Peringatan `torchcodec` di Windows aman diabaikan. Audio dibaca lewat ffmpeg.
+- Unduhan HuggingFace di Windows tanpa Developer Mode gagal membuat symlink: set `HF_HUB_DISABLE_SYMLINKS=1`.
+- **Terjemahan** ditampilkan per cue/frasa, bukan highlight per kata, karena urutan kata antarbahasa berbeda.
+- **Clipping:** tahap 02 menyajikan 5 kandidat untuk dipilih user, tetapi pemilihan otomatis berbasis sinyal visual/audio dan skor engagement belum diimplementasikan. Judul tetap ditampilkan 3,5 detik pertama.
+- **Crop 9:16 statis** per klip (center/left/right/x piksel, atau `fit` untuk letterbox). Belum ada face tracking; subjek yang bergerak bisa keluar frame.
+- **Posisi judul** sekarang tetap 12–15% dari atas (style `Title`, `MarginV=240`); pada klip letterbox judul duduk di pita gelap atas, pada crop penuh bisa menimpa rambut/dahi subjek. Pada crop penuh kredit (`Note`) tetap di atas caption.
+- **Mode letterbox (`crop: fit`)**: caption (`Cap`, Alignment atas-tengah) dipasang relatif terhadap tepi bawah gambar — MarginV = tepi bawah video + 24px (16:9 → 1288), bukan MarginV tetap dari dasar layar. Alignment atas menambatkan tepi atas blok, jadi cue satu dan dua baris sama-sama mulai 24px di bawah gambar (tidak menimpa gambar); blok dua baris berakhir di y≈1478, di atas 78% layar (1497). Komentar dan kredit (`Note`, Alignment=8, `MarginV≈448` untuk 16:9) di pita gelap atas di antara judul dan tepi atas gambar. Dihitung otomatis dari dimensi sumber lewat `letterbox_margins()` di `tools/common.py`. Bila blok dua baris tidak muat di atas 78% layar (sumber mendekati 9:16), layout crop penuh dipakai apa adanya.
+- **Tanda salah dengar** hanya memakai confidence per kata WhisperX (< 0,50). Salah kanji/istilah dengan confidence tinggi tetap tidak terdeteksi; review dengar tetap wajib.
+- **Alignment Jepang** memberi satu karakter per token. `build_cues` menyusun ulang teks, memecahnya dengan BudouX, dan mengambil waktu dari token pertama/terakhir tiap frasa, jadi cue tidak memotong frasa. Panjang target ±22 karakter bersifat lunak; satu frasa yang sangat panjang tidak dibelah. Kesalahan ASR (mis. kanji salah) tetap harus ditinjau manual.
+- **Posisi judul/komentar** dituning untuk klip talking-head crop penuh (judul di area atas, kredit di atas caption). Khusus fixture JA lama kredit sengaja dipindah manual ke pita atas dan ditahan di `render_fixture.py`; klip `fit` baru dari `build_subs.py`/`render_clip.py` memakai penempatan otomatis itu (caption tepat di bawah gambar, komentar/kredit di pita atas; lihat poin letterbox di atas).
+- Caption menggunakan font Arial. Teks Jepang memerlukan font CJK (mis. `Yu Gothic`); ubah style `Cap` di `tools/common.py` jika perlu.
+- **Hak cipta:** mengunggah ulang video orang lain bisa terkena klaim. Kredit dicatat di `project-brief.md`.

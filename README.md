@@ -1,0 +1,83 @@
+# Clipper + Caption workspace untuk Hermes
+
+Workspace bergaya ICM: link video → transkrip WhisperX per kata → 5 kandidat → kamu memilih → MP4 9:16 dengan caption, judul hook, dan komentar yang di-burn ke video.
+
+```
+link ─► tools/fetch_video.py ─► source/video.mp4 + meta.json
+      ─► tools/transcribe.py  ─► transcript/words.json + transcript.md
+      ─► (AI) candidates.md   ─► 5 kandidat + skor
+      ─► (KAMU) selection.md  ─► in/out, judul, komentar, crop, bahasa
+      ─► tools/build_subs.py  ─► captions/<clip>.ass (timing dari WhisperX)
+      ─► tools/render_clip.py ─► output/<clip>_9x16.mp4
+```
+
+## Isi
+- `AGENTS.md`: titik masuk dan batasan untuk agent.
+- `skill/clipper-caption/`: skill Hermes beserta workflow 01–05.
+- `references/`: rubrik kandidat dan batasan yang diketahui.
+- `tools/`: script Python. `common.py` punya self-check (`python tools\common.py`).
+- `projects/_template/`: template per job (brief, candidates, selection, review-log).
+- `requirements.txt`: versi paket Python dikunci dari environment yang lolos benchmark.
+
+## Setup (sekali)
+Butuh `ffmpeg`/`ffprobe` dengan filter libass, `yt-dlp`, `node` untuk runtime YouTube, `uv`, dan Python 3.11.
+
+```powershell
+cd D:\AI\clipper-caption-Hermes
+uv venv --python 3.11 .venv
+.\sync-venv.ps1
+Set-ExecutionPolicy -Scope Process Bypass
+.\doctor.ps1
+```
+
+Model (`large-v3` ±2,9 GB, alignment per bahasa ±1,2 GB) dan cache torch disimpan di `D:\AI\clipper-caption-Hermes\cache`, bukan di `C:\Users\<user>\.cache`. `tools/transcribe.py` menetapkan `HF_HOME`, `TORCH_HOME`, dan `UV_CACHE_DIR` sendiri sebelum torch diimpor, jadi tidak ada variabel global yang berubah. Untuk `uv pip sync` manual, set dulu:
+
+```powershell
+$env:UV_CACHE_DIR = 'D:\AI\clipper-caption-Hermes\cache\uv'
+```
+
+Cache uv hanya berisi wheel unduhan dan boleh dihapus kapan saja; proyek lain memakai cache-nya sendiri di `%LOCALAPPDATA%\uv\cache`. Di Windows tanpa Developer Mode, set `HF_HUB_DISABLE_SYMLINKS=1` dulu.
+
+## Memasang skill ke Hermes tanpa menimpa profil
+
+Installer menyalin hanya folder skill ke profil Hermes yang aktif. Script berhenti dengan exit code 2 jika `skills\clipper-caption` sudah ada; tidak ada file yang ditimpa. Config, credential, memory, dan skill lain tidak disentuh.
+
+**Opsi A (disarankan): profil terpisah.** Jika belum ada, buat profil `clipper` sekali, lalu pasang skill dengan menunjuk direktori profil itu:
+
+```powershell
+hermes profile create clipper --description "Clip video link jadi MP4 9:16 bercaption"
+$env:HERMES_HOME = Join-Path $env:LOCALAPPDATA 'hermes\profiles\clipper'
+.\install-hermes-skill.ps1
+Remove-Item Env:HERMES_HOME
+```
+
+`hermes profile create` menolak nama yang sudah dipakai; kalau profil `clipper` sudah ada, jangan jalankan create lagi—cukup set `HERMES_HOME` dan jalankan installer. Profil `default` dan `valorant` tidak dimodifikasi.
+
+**Opsi B:** jalankan `.\install-hermes-skill.ps1` tanpa mengubah `HERMES_HOME` untuk memasang ke profil yang sedang aktif.
+
+**Pemakaian:** mulai sesi Hermes baru dengan working directory `D:\AI\clipper-caption-Hermes` agar `AGENTS.md` terbaca, lalu kirim link. Skill dan workspace berjalan bersama: instalasi skill sendiri tidak menyalin project atau mengubah file profil lain.
+
+## Alur manual
+```powershell
+$py = '.venv\Scripts\python.exe'
+.\new-project.ps1 -Name contoh-job
+& $py tools\fetch_video.py projects\contoh-job "https://..."
+$env:HF_HUB_DISABLE_SYMLINKS = '1'
+& $py tools\transcribe.py projects\contoh-job
+# Agent mengisi candidates.md; user memilih/mengisi selection.md
+& $py tools\build_subs.py projects\contoh-job clip01 --show   # wajib: cue sumber + terjemahan + tanda ASR
+# tunggu user setuju, baru:
+& $py tools\approve_cues.py projects\contoh-job clip01 --i-reviewed
+& $py tools\render_clip.py projects\contoh-job clip01 --encoder nvenc
+```
+
+## Bahasa
+- ID/EN: caption sesuai audio; terjemahan hanya jika diminta.
+- Bahasa lain: agent bertanya dulu, terjemahkan ke ID atau EN.
+- Terjemahan mengganti teks per cue saja. Timing berasal dari WhisperX; `build_subs.py` menolak jika jumlah baris terjemahan tak sesuai jumlah cue.
+
+## Benchmark WhisperX
+GTX 1660 6 GB, WhisperX 3.8.6, Python 3.11.9, large-v3 int8, audio EN 60 detik: berhasil; load 13,1 s, transkripsi 12,3 s, alignment 2,1 s (40,3 s untuk run awal termasuk unduh model alignment 360 MB), total warm 27,5 s; puncak 3.526 MiB terpakai dari 6.144 MiB (desktop baseline 684 MiB). Video panjang dan transkripsi audio ID belum diuji. Demo JA → ID (`projects/demo-ja-wiki`) diuji terpisah: sumber 56,83 s, 406 token karakter bertimestamp, cuplikan 11,67 s dengan lima cue terjemahan. Sekarang `build_subs.py` memecah JA otomatis dengan BudouX; diuji tanpa potongan manual di `projects/demo-ja-videowiki` (Videowiki COVID-19, 233 s, 1.122 token).
+
+## Hak cipta dan referensi
+Link, judul, lisensi, dan kredit dicatat di `project-brief.md`. Mengunggah ulang video orang lain tetap bisa kena klaim; user bertanggung jawab menentukan izin. Kode WhisperX berlisensi BSD-2; workflow mengambil ide umum dari Luna (AGPL—kode tidak disalin), ClipsAI, llm-subtrans, dan artikel clipfinder.org tentang skor viral. Struktur folder mengikuti Interpretable Context Methodology.
