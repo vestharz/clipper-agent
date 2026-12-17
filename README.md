@@ -1,8 +1,10 @@
 # Clipper + Caption workspace untuk Hermes
 
-Workspace bergaya ICM: link video → transkrip WhisperX per kata → 5 kandidat → kamu memilih → MP4 9:16 dengan caption, judul hook, dan komentar yang di-burn ke video.
+Workspace bergaya ICM: (opsional discovery) link video → transkrip WhisperX per kata → 5 kandidat → kamu memilih → MP4 9:16 dengan caption, judul hook, dan komentar yang di-burn ke video.
 
 ```
+(opsional) discovery.md ─► rekomendasi video topik/min-views (metadata + thumbnail di chat, tanpa unduh video)
+─► user pilih link ─►
 link ─► tools/fetch_video.py ─► source/video.mp4 + meta.json
       ─► tools/transcribe.py  ─► transcript/words.json + transcript.md
       ─► (AI) candidates.md   ─► 5 kandidat + skor
@@ -13,10 +15,10 @@ link ─► tools/fetch_video.py ─► source/video.mp4 + meta.json
 
 ## Isi
 - `AGENTS.md`: titik masuk dan batasan untuk agent.
-- `skill/clipper-caption/`: skill Hermes beserta workflow 01–05.
+- `skill/clipper-caption/`: skill Hermes beserta workflow 00–05.
 - `references/`: rubrik kandidat dan batasan yang diketahui.
 - `tools/`: script Python. `common.py` punya self-check (`python tools\common.py`).
-- `projects/_template/`: template per job (brief, candidates, selection, review-log).
+- `projects/_template/`: template per job (discovery, brief, candidates, selection, review-log).
 - `requirements.txt`: versi paket Python dikunci dari environment yang lolos benchmark.
 
 ## Setup (sekali)
@@ -63,6 +65,7 @@ Remove-Item Env:HERMES_HOME
 ```powershell
 $py = '.venv\Scripts\python.exe'
 .\new-project.ps1 -Name contoh-job
+# (opsional) discovery: cari video metadata-only, user pilih, beri link ke fetch
 & $py tools\fetch_video.py projects\contoh-job "https://..."
 $env:HF_HUB_DISABLE_SYMLINKS = '1'
 & $py tools\transcribe.py projects\contoh-job

@@ -12,10 +12,11 @@ metadata:
 
 # Clipper + caption (MVP)
 
-Alur: link → transkrip WhisperX per kata → 5 kandidat → user memilih → caption `.ass` → render MP4 9:16.
+Alur: discovery opsional → link → transkrip WhisperX per kata → 5 kandidat → user memilih → caption `.ass` → render MP4 9:16.
 Workspace: `D:\AI\clipper-caption-Hermes`. Baca `AGENTS.md` workspace sebelum mulai.
 
 ## Aturan
+- Jika user belum memberi link tapi minta "cari video" (topik/min-views/berita), jalankan `references/workflow/00-discovery.md` DULU: cari + verifikasi metadata dengan `yt-dlp --skip-download` + **unduh thumbnail kandidat dan tampilkan di chat** (`MEDIA:`), lalu TUNGGU user memilih. Tidak boleh mengunduh video yang tidak dipilih.
 - Jalankan tool dengan `D:\AI\clipper-caption-Hermes\.venv\Scripts\python.exe tools\<tool>.py <project>`.
 - Jika HuggingFace gagal membuat symlink di Windows (WinError 1314), set `HF_HUB_DISABLE_SYMLINKS=1`.
 - Kandidat dipilih berdasarkan **nomor segmen** di `transcript/transcript.md`. Waktu harus dari segmen nyata, jangan dikarang.

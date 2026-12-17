@@ -1,5 +1,6 @@
 # Workflow index
 
+0. `00-discovery.md`: cari rekomendasi video metadata-only (tanpa unduh), user pilih.
 1. `01-source-and-transcript.md`: unduh dari link, lalu WhisperX menghasilkan `words.json` dan `transcript.md`.
 2. `02-five-candidates.md`: susun 5 kandidat di `candidates.md`.
 3. `03-user-selection.md`: **CHECKPOINT**. User memilih klip dan mengisi judul, komentar, serta crop di `selection.md`.

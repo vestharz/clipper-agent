@@ -4,8 +4,16 @@ Kamu mengubah satu link video menjadi klip MP4 9:16 bercaption. Hasil akhirnya *
 
 ## Mulai setiap job di sini
 1. Baca file ini, lalu `skill/clipper-caption/SKILL.md`.
-2. Ikuti `skill/clipper-caption/references/workflow/INDEX.md` dan baca hanya tahap yang sedang dijalankan.
-3. Semua tool dijalankan memakai `.venv\Scripts\python.exe` milik workspace ini. Jangan pakai Python global.
+2. Jika user minta "cari video dulu" (topik/min-views/berita terbaru), jalankan **`00-discovery.md`** dulu: cari + verifikasi metadata lewat yt-dlp **tanpa mengunduh**, tunjukkan `discovery/discovery.md`, dan **tunggu user memilih** sebelum turun ke workflow 01. Jangan unduh/transkrip video yang tidak dipilih user — boros disk dan GPU.
+3. Ikuti `skill/clipper-caption/references/workflow/INDEX.md` dan baca hanya tahap yang sedang dijalankan.
+4. Semua tool dijalankan memakai `.venv\Scripts\python.exe` milik workspace ini. Jangan pakai Python global.
+
+## Batas tambahan untuk discovery
+- **Jangan mengunduh video otomatis.** Discovery = metadata + thumbnail saja (`yt-dlp --skip-download`). Unduhan video hanya untuk link yang dipilih user di workflow 01.
+- **Thumbnail ditampilkan di chat** (`MEDIA:<path>`), bukan cuma file — user butuh gambaran visual tanpa buka link.
+- **View count diverifikasi** lewat `yt-dlp --skip-download --print "%(view_count)s..."`, bukan snippet search.
+- **Dedup**: jangan rekomendasikan video yang sudah dipakai di proyek lain (cek `projects/*/discovery/discovery.md` dan `source/meta.json`).
+- **"Views gede" bukan jaminan klip bagus**: discovery hanya mempersempit pilihan; kelayakan klip tetap dinilai rubrik di `02-five-candidates.md`.
 
 ## Batas yang tidak boleh dilanggar
 - **Checkpoint wajib:** tunjukkan 5 kandidat di `candidates.md`, lalu tunggu user memilih. Jangan render sebelum `selection.md` diisi atau disetujui user.
@@ -23,6 +31,7 @@ Kamu mengubah satu link video menjadi klip MP4 9:16 bercaption. Hasil akhirnya *
 - Rubrik kandidat: `references/clip-scoring.md`
 - Batasan yang diketahui: `references/known-limitations.md`
 - Template project: `projects/_template/`
+- Workflow rinci: `skill/clipper-caption/references/workflow/INDEX.md` (mulai dari `00-discovery.md` bila user minta rekomendasi video)
 
 ## Version control & update (wajib)
 - Repo ini cermin dari GitHub `vestharz/clipper-agent` (branch `main`, rilis ditandai tag `vX.Y.Z`). Jangan mengembangkan fitur atau mengubah file tracked di sini tanpa izin user; perubahan upstream masuk lewat tag.
