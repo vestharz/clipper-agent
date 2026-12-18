@@ -93,7 +93,9 @@ def transcribe(project, model="large-v3", compute="int8", language=None):
     if not timed:
         sys.exit("tidak ada kata bertimestamp; audio mungkin tanpa suara")
     if any(x["start"] > y["start"] for x, y in zip(timed, timed[1:])):
-        sys.exit("urutan waktu kata tidak naik; jangan pakai words.json ini")
+        raw = out / "raw_error.json"
+        write_json(raw, aligned)  # hasil align GPU tidak hilang walau words.json ditolak
+        sys.exit(f"urutan waktu kata tidak naik; jangan pakai words.json ini. Hasil mentah: {raw}")
 
     segments = [{"id": i + 1, "start": round(s["start"], 3), "end": round(s["end"], 3),
                  "text": s["text"].strip()} for i, s in enumerate(aligned["segments"])]

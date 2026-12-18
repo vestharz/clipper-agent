@@ -20,6 +20,20 @@ def probe(path):
                            "-of", "json", str(path)]).stdout)
 
 
+def info_cmd(url):
+    """Metadata sebagai satu dokumen JSON (--print terpisah gagal memuat kunci yang absen)."""
+    return ["yt-dlp", "--js-runtimes", "node", "--no-playlist", "--skip-download",
+            "--dump-single-json", "--", url]
+
+
+def video_info(info):
+    """Field kredit dari JSON yt-dlp; kunci hilang, None, atau "NA" jadi string kosong."""
+    def text(key):
+        value = info.get(key)
+        return "" if value is None or value == "NA" else str(value)
+    return {key: text(key) for key in ("title", "uploader", "license")}
+
+
 def pick_audio(streams):
     """Track audio yang ditandai default; fixture multi-bahasa bisa menaruh bahasa lain di awal."""
     audios = [s for s in streams if s["codec_type"] == "audio"]
@@ -68,10 +82,7 @@ def main():
     if video.exists() or (source / "meta.json").exists() or (downloads.exists() and any(downloads.iterdir())):
         sys.exit(f"Sumber sudah ada di {source}. Hapus manual jika memang mau mulai ulang.")
 
-    info = run(["yt-dlp", "--js-runtimes", "node", "--no-playlist", "--skip-download",
-                "--print", "TITLE:%(title)s", "--print", "UPLOADER:%(uploader)s",
-                "--print", "LICENSE:%(license)s", "--", a.url]).stdout.splitlines()
-    fields = dict(line.split(":", 1) for line in info if ":" in line)
+    fields = video_info(json.loads(run(info_cmd(a.url)).stdout))
     downloads.mkdir(exist_ok=True)
     run(download_cmd(a.url, downloads))
     candidates = [p for p in downloads.iterdir() if p.is_file() and not p.name.endswith(".part")]
@@ -94,9 +105,9 @@ def main():
     print(f"Normalisasi sumber: {mode}", file=sys.stderr)
     meta = {
         "url": a.url,
-        "title": fields.get("TITLE", ""),
-        "uploader": fields.get("UPLOADER", ""),
-        "license": fields.get("LICENSE", ""),
+        "title": fields["title"],
+        "uploader": fields["uploader"],
+        "license": fields["license"],
         "duration": duration,
         "width": int(v["width"]),
         "height": int(v["height"]),

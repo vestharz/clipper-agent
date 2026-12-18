@@ -27,16 +27,18 @@ def probe_width_height(video):
     return stream["width"], stream["height"]
 
 
-def gray_frames(video, start, duration, width=SCALE_W):
+def gray_frames(video, start, duration, width=SCALE_W, sample_fps=3.0):
     src_w, src_h = probe_width_height(video)
     height = 2 * round((src_h * width / src_w) / 2)
     done = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-ss", f"{start:.3f}",
                            "-t", f"{duration:.3f}", "-i", str(video),
-                           "-vf", f"scale={width}:{height},format=gray",
+                           "-vf", f"fps={sample_fps:g},scale={width}:{height},format=gray",
                            "-f", "rawvideo", "-"], capture_output=True, check=True)
-    if not done.stdout:
+    raw = np.frombuffer(done.stdout, np.uint8)
+    count = len(raw) // (height * width)  # video sangat pendek bisa 0 atau 1 frame
+    if not count:
         return np.zeros((1, height, width), np.float32)
-    return np.frombuffer(done.stdout, np.uint8).reshape(-1, height, width).astype(np.float32)
+    return raw[:count * height * width].reshape(count, height, width).astype(np.float32)
 
 
 def row_weights(height):

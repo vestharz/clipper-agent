@@ -49,3 +49,20 @@ def test_translation_replaces_text_only(project):
     assert len(events) == 2
     assert events[0].endswith("translated first")
     assert events[1].endswith("translated second")
+
+
+def test_low_confidence_word_touching_the_next_cue_edge_is_flagged_once(project, capsys):
+    """Kata yang selesai tepat di awal cue berikutnya hanya ditandai di cue pemiliknya."""
+    import json
+    from conftest import write_selection
+    words = [{"word": w, "start": round(i * 0.4, 3), "end": round(i * 0.4 + 0.4, 3),
+              "score": 0.3 if w == "tiga." else 0.9}
+             for i, w in enumerate("satu dua tiga. empat lima enam.".split())]
+    (project / "transcript" / "words.json").write_text(json.dumps({"language": "id", "words": words}),
+                                                       encoding="utf-8")
+    write_selection(project, **{"in": "00:00:00.000", "out": "00:00:02.400"})
+
+    build(project, "clip01", show=True)
+
+    flags = [line for line in capsys.readouterr().out.splitlines() if "dengarkan:" in line]
+    assert len(flags) == 1 and "tiga." in flags[0]

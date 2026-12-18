@@ -77,3 +77,19 @@ def test_download_prefers_h264_aac_for_a_remux(tmp_path):
     assert cmd[0] == "yt-dlp"
     assert cmd[cmd.index("-S") + 1] == "res:1080,vcodec:h264,acodec:aac"
     assert cmd[-1] == "https://example.invalid/v"
+
+
+def test_info_cmd_asks_for_one_json_document():
+    cmd = fetch_video.info_cmd("https://example.invalid/v")
+
+    assert cmd[0] == "yt-dlp" and "--print" not in cmd
+    assert "--dump-single-json" in cmd and "--skip-download" in cmd and "--no-playlist" in cmd
+    assert cmd[cmd.index("--js-runtimes") + 1] == "node"
+    assert cmd[-1] == "https://example.invalid/v"
+
+
+def test_video_info_blanks_missing_none_and_na():
+    info = {"title": "Judul", "uploader": None, "license": "NA"}
+
+    assert fetch_video.video_info(info) == {"title": "Judul", "uploader": "", "license": ""}
+    assert fetch_video.video_info({}) == {"title": "", "uploader": "", "license": ""}

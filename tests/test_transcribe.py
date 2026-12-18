@@ -143,3 +143,27 @@ def test_cache_dirs_keeps_existing_env(monkeypatch):
     transcribe.cache_dirs()
 
     assert os.environ["HF_HOME"] == "D:/lain/hf"
+
+def test_out_of_order_words_keep_raw_aligned_output(project, local_video, monkeypatch):
+    """Hasil align GPU harus tersimpan sebelum words.json ditolak."""
+    import types
+    aligned = {"segments": [{"start": 0.0, "end": 1.2, "text": " dua satu",
+                             "words": [{"word": "dua", "start": 0.8, "end": 1.0, "score": 0.9},
+                                       {"word": "satu", "start": 0.1, "end": 0.4, "score": 0.9}]}]}
+    fake_torch = types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: False))
+    fake_whisperx = types.SimpleNamespace(
+        load_audio=lambda path: [],
+        load_model=lambda *a, **k: types.SimpleNamespace(transcribe=lambda *a, **k: {"language": "id", "segments": []}),
+        load_align_model=lambda **k: (None, None),
+        align=lambda *a, **k: aligned)
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(sys.modules, "whisperx", fake_whisperx)
+    before = words_file(project).read_text(encoding="utf-8")
+
+    with pytest.raises(SystemExit) as failed:
+        transcribe.transcribe(project)
+
+    raw = project / "transcript" / "raw_error.json"
+    assert raw.exists() and "raw_error.json" in str(failed.value)
+    assert json.loads(raw.read_text(encoding="utf-8")) == aligned
+    assert words_file(project).read_text(encoding="utf-8") == before

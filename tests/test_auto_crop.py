@@ -66,7 +66,7 @@ def test_gray_frames_shrink_the_width(video_project):
     frames = auto_crop.gray_frames(video_project / "source" / "video.mp4", 0, 1)
 
     assert frames.shape[2] == auto_crop.SCALE_W
-    assert frames.shape[0] >= 25  # ~30 fps selama 1 dtk
+    assert 1 <= frames.shape[0] <= 5  # fps=3 selama 1 dtk, bukan 30 fps penuh
 
 
 def test_parse_selection_accepts_auto(tmp_path):

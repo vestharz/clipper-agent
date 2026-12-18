@@ -67,7 +67,7 @@ def build(project: Path, clip_id: str, show: bool = False) -> Path:
         for n, x in enumerate(cues, 1):
             overlap = [w for w in data["words"] if w.get("start") is not None
                        and w.get("end") is not None and w["start"] < c["end"] and w["end"] > c["start"]
-                       and w["start"] - c["start"] <= x["end"] and w["end"] - c["start"] >= x["start"]]
+                       and w["start"] - c["start"] < x["end"] and w["end"] - c["start"] > x["start"]]
             low = [w.get("word", "") for w in overlap if w.get("score") is not None and w["score"] < 0.5]
             dur = x["end"] - x["start"]
             cps = len(x["text"]) / max(dur, 0.001)

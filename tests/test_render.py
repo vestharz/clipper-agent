@@ -91,3 +91,35 @@ def test_golden_ass(project):
     got = (project / "captions" / "clip01.ass").read_text(encoding="utf-8")
     golden = (Path(__file__).parent / "golden" / "clip01.ass").read_text(encoding="utf-8")
     assert got == golden
+
+
+def test_esc_filter_path_escapes_filtergraph_characters():
+    got = render_clip.esc_filter_path(Path(r"D:\AI\clip,1;x[2]'s\clip01.ass"))
+
+    assert got == r"D\:/AI/clip\,1\;x\[2\]\'s/clip01.ass"
+    assert render_clip.esc_filter_path(Path(r"D:\AI\clipper-caption-Hermes\projects\p\clip01.ass")) \
+        == "D\\:/AI/clipper-caption-Hermes/projects/p/clip01.ass"
+
+
+@needs_libass
+def test_subtitles_filter_accepts_escaped_path(tmp_path):
+    """Path dengan koma/kurung siku harus tetap lolos parser filtergraph FFmpeg."""
+    folder = tmp_path / "proj, [1]; x"
+    folder.mkdir()
+    ass = folder / "clip01.ass"
+    ass.write_text("[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\n"
+                   "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+                   "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
+                   "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+                   "Style: Cap,Arial,60,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,2,0,0,0,1\n\n"
+                   "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+                   "Dialogue: 0,0:00:00.00,0:00:01.00,Cap,,0,0,0,,halo\n", encoding="utf-8")
+    out = tmp_path / "out.mp4"
+    vf = f"scale=1080:1920,subtitles='{render_clip.esc_filter_path(ass)}'"
+    done = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                           "-f", "lavfi", "-i", "color=c=black:s=1080x1920:d=1:r=25",
+                           "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                           str(out)], capture_output=True, text=True)
+
+    assert done.returncode == 0, done.stderr
+    assert out.stat().st_size > 0

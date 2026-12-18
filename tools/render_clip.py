@@ -19,8 +19,8 @@ def crop_spec(c, meta, video: Path) -> str:
 
 
 def esc_filter_path(path: Path) -> str:
-    # ffmpeg filtergraph: C:/x -> C\:/x, kutip tunggal di-escape
-    return str(path).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+    # ffmpeg filtergraph: C:/x -> C\:/x; , ; [ ] dan ' memisah/mengapit opsi filter
+    return re.sub(r"([:;,\[\]'])", r"\\\1", str(path).replace("\\", "/"))
 
 
 def verify(path: Path, expected_duration: float) -> None:
