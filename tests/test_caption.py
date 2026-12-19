@@ -136,3 +136,8 @@ def test_show_does_not_flag_comfortable_cues(project, capsys):
 
     printed = capsys.readouterr().out
     assert "pendek" not in printed and "cps" not in printed
+
+
+def test_ass_text_normalizes_carriage_returns_to_one_line_break():
+    from common import ass_text
+    assert ass_text("baris satu\r\nbaris dua\rbaris tiga") == "baris satu\\Nbaris dua\\Nbaris tiga"

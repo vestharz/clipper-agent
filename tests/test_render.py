@@ -94,17 +94,20 @@ def test_golden_ass(project):
 
 
 def test_esc_filter_path_escapes_filtergraph_characters():
+    # Escape dua level (nilai opsi lalu filtergraph), tanpa kutip pembungkus.
     got = render_clip.esc_filter_path(Path(r"D:\AI\clip,1;x[2]'s\clip01.ass"))
 
-    assert got == r"D\:/AI/clip\,1\;x\[2\]\'s/clip01.ass"
+    assert got == r"D\\:/AI/clip\,1\;x\[2\]\\\'s/clip01.ass"
     assert render_clip.esc_filter_path(Path(r"D:\AI\clipper-caption-Hermes\projects\p\clip01.ass")) \
-        == "D\\:/AI/clipper-caption-Hermes/projects/p/clip01.ass"
+        == r"D\\:/AI/clipper-caption-Hermes/projects/p/clip01.ass"
 
 
 @needs_libass
-def test_subtitles_filter_accepts_escaped_path(tmp_path):
-    """Path dengan koma/kurung siku harus tetap lolos parser filtergraph FFmpeg."""
-    folder = tmp_path / "proj, [1]; x"
+@pytest.mark.parametrize("folder_name",
+                         ["proj, [1]; x", "Bob's", "a=b", "my dir", "O'Brien=a, b; [c]"])
+def test_subtitles_filter_accepts_escaped_path(tmp_path, folder_name):
+    """Path dengan koma/kurung siku/apostrof/spasi/`=` harus lolos parser filtergraph FFmpeg."""
+    folder = tmp_path / folder_name
     folder.mkdir()
     ass = folder / "clip01.ass"
     ass.write_text("[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\n"
@@ -115,7 +118,7 @@ def test_subtitles_filter_accepts_escaped_path(tmp_path):
                    "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
                    "Dialogue: 0,0:00:00.00,0:00:01.00,Cap,,0,0,0,,halo\n", encoding="utf-8")
     out = tmp_path / "out.mp4"
-    vf = f"scale=1080:1920,subtitles='{render_clip.esc_filter_path(ass)}'"
+    vf = f"scale=1080:1920,subtitles={render_clip.esc_filter_path(ass)}"
     done = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                            "-f", "lavfi", "-i", "color=c=black:s=1080x1920:d=1:r=25",
                            "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",

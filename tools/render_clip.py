@@ -38,7 +38,7 @@ def autoframe_plan(c, meta, video: Path, project: Path, clip_id: str, no_face: b
 
 def autoframe_filter(segs, start, end, width, height, cw, ch, ass: Path) -> str:
     """Filtergraph: tiap segmen di-trim+crop statis di cx-nya, lalu concat + subtitle."""
-    sub = f"subtitles='{esc_filter_path(ass)}'"
+    sub = f"subtitles={esc_filter_path(ass)}"
     n = len(segs)
     y = max(0, min((height - ch) // 2, height - ch))
 
@@ -61,8 +61,12 @@ def autoframe_filter(segs, start, end, width, height, cw, ch, ass: Path) -> str:
 
 
 def esc_filter_path(path: Path) -> str:
-    # ffmpeg filtergraph: C:/x -> C\:/x; , ; [ ] dan ' memisah/mengapit opsi filter
-    return re.sub(r"([:;,\[\]'])", r"\\\1", str(path).replace("\\", "/"))
+    # Dua level parsing FFmpeg: nilai opsi (separator ':' '=') lalu
+    # filtergraph (',' ';' '[' ']'). Escape dari level dalam ke luar.
+    p = str(path).replace("\\", "/")
+    for specials in (set("\\:=' \t"), set("\\',;[] \t")):
+        p = "".join("\\" + ch if ch in specials else ch for ch in p)
+    return p
 
 
 def verify(path: Path, expected_duration: float) -> None:
@@ -130,7 +134,7 @@ def render(project: Path, clip_id: str, encoder: str) -> Path:
         shape = "letterbox"
         base_filter = ("scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,"
                        "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=0x16191f,setsar=1,")
-        vf = base_filter + f"subtitles='{esc_filter_path(ass)}'"
+        vf = base_filter + f"subtitles={esc_filter_path(ass)}"
         fc = None
     elif c["crop"] == "autoframe":
         segs, method, plan_path = autoframe_plan(c, meta, video_src, project, clip_id)
@@ -143,7 +147,7 @@ def render(project: Path, clip_id: str, encoder: str) -> Path:
         cw, ch, x, y = crop_box(meta["width"], meta["height"], crop_spec(c, meta, video_src))
         shape = f"crop={cw}x{ch}+{x}+{y}"
         base_filter = f"crop={cw}:{ch}:{x}:{y},scale=1080:1920:flags=lanczos,setsar=1,"
-        vf = base_filter + f"subtitles='{esc_filter_path(ass)}'"
+        vf = base_filter + f"subtitles={esc_filter_path(ass)}"
         fc = None
     out = safe_path(project, "output", f"{clip_id}_9x16.mp4")
     out.parent.mkdir(exist_ok=True)

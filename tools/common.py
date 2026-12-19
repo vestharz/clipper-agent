@@ -132,6 +132,7 @@ def ass_time(seconds):
 
 def ass_text(text):
     """Brace adalah override ASS; kurung kurawal diganti agar caption aman."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     return text.replace("\\", "\\\\").replace("{", "(").replace("}", ")").replace("\n", "\\N")
 
 
