@@ -147,3 +147,81 @@ def test_render_autoframe_pipeline(video_project):
     assert (video["width"], video["height"]) == (1080, 1920)
     assert abs(float(info["format"]["duration"]) - 3.2) < 0.25
     assert (video_project / "crop_plan" / "clip01.json").exists()
+
+
+def test_spatial_detail_prefers_edges_over_a_changing_flat_frame():
+    """Detail harus gradien spasial (tepi), bukan std temporal antar-frame."""
+    flat = np.full((4, 20, 40), 100, np.float32)
+    edges = np.zeros((4, 20, 40), np.float32)
+    edges[:, :, 20:] = 200.0  # satu tepi vertikal tegas di kolom 19/20
+
+    assert auto_crop.spatial_detail(edges).sum() > 0
+    assert auto_crop.spatial_detail(flat).sum() == 0
+    assert auto_crop.spatial_detail(edges)[:, 19:21].sum() > auto_crop.spatial_detail(edges)[:, :10].sum()
+
+
+def test_column_score_still_prefers_the_busy_region():
+    frames = np.zeros((6, 20, 40), np.float32)
+    frames[:, :, 30:] = np.tile(np.arange(6, dtype=np.float32)[:, None, None], (1, 20, 10))
+    score = auto_crop.column_score(frames)
+
+    assert score[30:].sum() > score[:10].sum()
+
+
+def test_gray_frames_handles_tiny_or_invalid_dimensions(tmp_path, monkeypatch):
+    class Done:
+        stdout = b""
+
+    monkeypatch.setattr(auto_crop.subprocess, "run", lambda *a, **k: Done())
+    frames = auto_crop.gray_frames(tmp_path / "x.mp4", 0, 1, size=(1, 1), sample_fps=3)
+
+    assert frames.shape[0] == 1 and frames.shape[1] >= 2
+
+
+def test_probe_swaps_dimensions_for_rotated_video(monkeypatch):
+    payload = {"streams": [{"width": 1920, "height": 1080,
+                            "side_data_list": [{"rotation": -90}]}]}
+    import json
+    class Done:
+        stdout = json.dumps(payload)
+
+    monkeypatch.setattr(auto_crop.subprocess, "run", lambda *a, **k: Done())
+    assert auto_crop.probe_width_height("x.mp4") == (1080, 1920)
+
+    payload["streams"][0]["side_data_list"] = []
+    payload["streams"][0]["tags"] = {"rotate": "90"}
+    assert auto_crop.probe_width_height("x.mp4") == (1080, 1920)
+
+
+def test_best_center_does_not_probe_twice(monkeypatch, tmp_path):
+    calls = []
+
+    def fake_probe(video):
+        calls.append(1)
+        return 1920, 1080
+
+    monkeypatch.setattr(auto_crop, "probe_width_height", fake_probe)
+    monkeypatch.setattr(auto_crop, "gray_frames",
+                        lambda *a, **k: np.zeros((2, 108, 192), np.float32))
+    auto_crop.best_center(tmp_path / "x.mp4", 0, 2, 1920, 1080)
+    assert calls == []
+
+
+def test_subprocess_calls_have_timeouts(monkeypatch, tmp_path):
+    seen = {}
+
+    class Done:
+        stdout = b""
+
+    def run(cmd, **kw):
+        seen[cmd[0]] = kw.get("timeout")
+        return Done()
+
+    monkeypatch.setattr(auto_crop.subprocess, "run", run)
+    auto_crop.gray_frames(tmp_path / "x.mp4", 0, 1, size=(640, 360))
+    assert seen.get("ffmpeg") and seen["ffmpeg"] > 0
+
+
+def test_arg_path_dashes_prefix_is_not_an_option():
+    assert auto_crop.arg_path("-video.mp4") == "./-video.mp4"
+    assert auto_crop.arg_path("video.mp4") == "video.mp4"

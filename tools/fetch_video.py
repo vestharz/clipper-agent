@@ -77,8 +77,11 @@ def run(cmd, timeout=None):
 
 
 def probe(path):
+    text = str(path)
+    if text.startswith("-"):
+        text = "./" + text  # jangan dibaca ffprobe sebagai opsi
     return json.loads(run(["ffprobe", "-v", "error", "-show_streams", "-show_format",
-                           "-of", "json", str(path)]).stdout)
+                           "-of", "json", text]).stdout)
 
 
 def info_cmd(url, timeout=None):
