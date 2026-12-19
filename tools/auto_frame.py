@@ -6,12 +6,13 @@ mediapipe): wajah + speaker aktif (MAR + audio). `plan_clip()` mencoba Fase 2
 bila model & mediapipe tersedia, lalu fallback ke Fase 1, lalu crop statis.
 """
 import json
+import subprocess
 import sys
 from pathlib import Path
 
 import numpy as np
 
-from auto_crop import best_center, best_window, column_score, gray_frames
+from auto_crop import best_window, column_score, gray_frames
 
 WINDOW_SECONDS = 0.5
 SAMPLE_FPS = 3.0
@@ -63,7 +64,7 @@ def _score_for_cx(c, cx, width):
     return float(c["score_arr"][left:left + c["win"]].sum())
 
 
-def _smooth_centers(centers, k):
+def _smooth_centers(centers, k, width=None):
     if k <= 1 or len(centers) < 3:
         return centers
     xs = np.array([c["cx"] for c in centers], dtype=float)
@@ -73,6 +74,10 @@ def _smooth_centers(centers, k):
         lo, hi = max(0, i - half), min(len(xs), i + half + 1)
         c2 = dict(c)
         c2["cx"] = int(round(float(np.median(xs[lo:hi]))))
+        if width:
+            left = int(round(c2["cx"] / width * c["grid_w"]) - c["win"] / 2)
+            c2["left"] = max(0, min(left, c["grid_w"] - c["win"]))
+            c2["score"] = _score_for_cx(c2, c2["cx"], width)
         out.append(c2)
     return out
 
@@ -85,6 +90,8 @@ def segments_from_centers(centers, start, end, width, height, crop_w, **kw):
     Return: list [{start, end, cx}].
     """
     window = kw.get("window", WINDOW_SECONDS)
+    if len(centers) > 1 and centers[1]["t"] > centers[0]["t"]:
+        window = centers[1]["t"] - centers[0]["t"]  # dt nyata (step_frames/sample_fps)
     hold_s = kw.get("hold", HOLD_SECONDS)
     min_shot_s = kw.get("min_shot", MIN_SHOT_SECONDS)
     min_seg_s = kw.get("min_segment", MIN_SEGMENT_SECONDS)
@@ -143,12 +150,19 @@ def segments_from_centers(centers, start, end, width, height, crop_w, **kw):
             committed_steps += 1
     close(end)
 
+    def weighted_cx(a, b):
+        # cx rata-rata berbobot durasi; segmen panjang mendominasi posisi crop.
+        da = max(0.0, a["end"] - a["start"])
+        db = max(0.0, b["end"] - b["start"])
+        return int(round((a["cx"] * da + b["cx"] * db) / (da + db))) if da + db > 0 else a["cx"]
+
     merged = []
     for seg in segments:
         if merged and abs(seg["cx"] - merged[-1]["cx"]) <= tol:
+            merged[-1]["cx"] = weighted_cx(merged[-1], seg)
             merged[-1]["end"] = seg["end"]
         else:
-            merged.append(seg)
+            merged.append(dict(seg))
 
     # gabung segmen yang terlalu pendek (< min_seg_s) ke tetangga terdekat
     changed = True
@@ -158,18 +172,24 @@ def segments_from_centers(centers, start, end, width, height, crop_w, **kw):
             if seg["end"] - seg["start"] >= min_seg_s:
                 continue
             if i == 0:
-                merged[1]["start"] = seg["start"]
+                nxt = merged[1]
+                nxt["cx"] = weighted_cx(seg, nxt)
+                nxt["start"] = seg["start"]
                 del merged[0]
             elif i == len(merged) - 1:
-                merged[i - 1]["end"] = seg["end"]
+                prev = merged[i - 1]
+                prev["cx"] = weighted_cx(prev, seg)
+                prev["end"] = seg["end"]
                 del merged[i]
             else:
                 prev, nxt = merged[i - 1], merged[i + 1]
                 near = prev if abs(seg["cx"] - prev["cx"]) <= abs(seg["cx"] - nxt["cx"]) else nxt
                 if near is prev:
+                    prev["cx"] = weighted_cx(prev, seg)
                     prev["end"] = seg["end"]
                     del merged[i]
                 else:
+                    nxt["cx"] = weighted_cx(nxt, seg)
                     nxt["start"] = seg["start"]
                     del merged[i]
             changed = True
@@ -187,14 +207,13 @@ def plan(video, start, end, width, height, **kw):
     smooth = kw.get("smooth", SMOOTH_WINDOWS)
     centers, crop_w = window_centers(video, start, end, width, height,
                                      window=window, sample_fps=sample_fps)
-    centers = _smooth_centers(centers, smooth)
+    centers = _smooth_centers(centers, smooth, width=width)
     segs = segments_from_centers(centers, start, end, width, height, crop_w, **kw)
     max_per_min = kw.get("max_segments_per_min", MAX_SEGMENTS_PER_MIN)
     duration_min = max(1e-6, (end - start) / 60.0)
     if len(segs) > max_per_min * duration_min + 1:
-        # footage terlalu ramai untuk lompatan crop -> fallback statis
-        cx = best_center(video, start, end, width, height)
-        return [{"start": round(start, 3), "end": round(end, 3), "cx": int(cx),
+        # footage terlalu ramai untuk lompatan crop -> crop tengah statis tanpa decode ulang
+        return [{"start": round(start, 3), "end": round(end, 3), "cx": int(width // 2),
                  "fallback": "static-guard"}]
     return segs
 
@@ -203,16 +222,17 @@ def plan_clip(video, start, end, width, height, **kw):
     """Entry untuk render: coba Fase 2 (face) -> Fase 1 (kolom) -> statis center."""
     if not kw.get("no_face", False):
         try:
-            from auto_frame_face import plan_face
-            segs = plan_face(video, start, end, width, height)
+            from auto_frame_face import DETECT_FPS, plan_face
+            segs = plan_face(video, start, end, width, height,
+                             detect_fps=kw.get("detect_fps", DETECT_FPS))
             if segs:
                 return segs, "face"
-        except Exception as exc:  # mediapipe/model tidak tersedia atau gagal
+        except (ImportError, OSError, RuntimeError) as exc:  # mediapipe/model tidak tersedia
             print(f"autoframe: fase 2 (face) dilewati: {exc}", file=sys.stderr)
     try:
         segs = plan(video, start, end, width, height, **kw)
         return segs, ("static" if segs and segs[0].get("fallback") else "columns")
-    except Exception as exc:
+    except (ImportError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
         print(f"autoframe: fase 1 (kolom) gagal: {exc}", file=sys.stderr)
         return [{"start": round(start, 3), "end": round(end, 3), "cx": width // 2}], "center"
 
@@ -226,6 +246,8 @@ def to_json(segments, method=None):
 
 if __name__ == "__main__":
     from auto_crop import probe_width_height
+    if len(sys.argv) < 2:
+        sys.exit("pemakaian: auto_frame.py <video> [start] [end]")
     path = Path(sys.argv[1])
     a, b = (float(x) for x in sys.argv[2:4]) if len(sys.argv) > 3 else (0.0, 8.0)
     w, h = probe_width_height(path)
