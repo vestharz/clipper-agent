@@ -141,3 +141,75 @@ def test_show_does_not_flag_comfortable_cues(project, capsys):
 def test_ass_text_normalizes_carriage_returns_to_one_line_break():
     from common import ass_text
     assert ass_text("baris satu\r\nbaris dua\rbaris tiga") == "baris satu\\Nbaris dua\\Nbaris tiga"
+
+
+def _w(text, i, timed=True):
+    return {"word": text, "start": round(i * 0.4, 3) if timed else None,
+            "end": round(i * 0.4 + 0.35, 3) if timed else None, "score": 0.9}
+
+
+def test_untimed_word_is_glued_into_the_caption_without_new_timing():
+    """Token angka/simbol tanpa timestamp tidak boleh hilang dari caption."""
+    words = [_w("Harganya", 0), _w("cuma", 1), _w("Rp50.000", 2, timed=False),
+             _w("per", 3), _w("bulan", 4), _w("saja", 5)]
+    cues = build_cues(words, 0.0, 4.0, lang="id")
+
+    assert "Rp50.000" in " ".join(c["text"] for c in cues)
+    assert len(cues) == 1 and cues[0]["start"] == 0.0 and cues[0]["end"] == pytest.approx(2.35)
+    assert "Rp50.000" in cues[0]["glued"]
+
+
+def test_untimed_word_at_the_end_glues_to_the_previous_word():
+    words = [_w("Terjual", 0), _w("10", 1), _w("ribu", 2), _w("unit", 3), _w("%", 4, timed=False)]
+    cues = build_cues(words, 0.0, 4.0, lang="id")
+
+    assert cues[0]["text"].endswith("unit %"), cues[0]
+    assert cues[0]["glued"] == ["%"]
+
+
+def test_untimed_word_at_the_start_glues_to_the_next_word():
+    words = [_w("Rp50.000", 0, timed=False), _w("per", 1), _w("bulan", 2), _w("saja", 3)]
+    cues = build_cues(words, 0.0, 4.0, lang="id")
+
+    assert cues[0]["text"].startswith("Rp50.000 per"), cues[0]
+
+
+def test_two_consecutive_untimed_words_keep_their_order():
+    words = [_w("cuma", 0), _w("Rp", 1, timed=False), _w("50.000", 2, timed=False),
+             _w("per", 3), _w("bulan", 4), _w("ya", 5)]
+    cues = build_cues(words, 0.0, 4.0, lang="id")
+
+    assert "cuma Rp 50.000 per bulan ya" == cues[0]["text"], cues[0]
+
+
+def test_untimed_word_outside_the_clip_is_not_attached():
+    words = [_w("sebelum", 0, timed=False), _w("satu", 1), _w("dua", 2), _w("tiga", 3),
+             _w("empat", 4), _w("lima", 5), _w("enam", 6)]
+    cues = build_cues(words, 2.0, 4.0, lang="en")
+    text = " ".join(c["text"] for c in cues)
+
+    assert "sebelum" not in text and "satu" not in text, text
+    assert text == "lima enam", text
+
+
+def test_untimed_word_is_glued_for_english():
+    words = [_w("Only", 0), _w("100%", 1, timed=False), _w("real", 2), _w("here", 3)]
+    cues = build_cues(words, 0.0, 4.0, lang="en")
+
+    assert "100%" in cues[0]["text"]
+    assert cues[0]["glued"] == ["100%"]
+
+
+def test_show_flags_cues_with_untimed_words(project, capsys):
+    import json as _json
+    words = [_w("Harganya", 0), _w("cuma", 1), _w("Rp50.000", 2, timed=False),
+             _w("per", 3), _w("bulan", 4), _w("saja", 5)]
+    (project / "transcript" / "words.json").write_text(
+        _json.dumps({"language": "id", "words": words}), encoding="utf-8")
+    write_selection(project, **{"in": "00:00:00.000", "out": "00:00:04.000"})
+
+    build(project, "clip01", show=True)
+
+    printed = capsys.readouterr().out
+    assert "ⓘ angka/simbol tanpa waktu: Rp50.000" in printed
+    assert "1 kata tanpa waktu" in printed, printed

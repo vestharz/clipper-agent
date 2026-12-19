@@ -77,6 +77,8 @@ def build(project: Path, clip_id: str, show: bool = False) -> Path:
             flags = []
             if low:
                 flags.append("⚠ dengarkan: " + ", ".join(low))
+            if x.get("glued"):
+                flags.append("ⓘ angka/simbol tanpa waktu: " + ", ".join(x["glued"]))
             if dur < 0.83:
                 flags.append(f"pendek ({dur:.2f}s)")
             if cps > 20:
@@ -86,6 +88,10 @@ def build(project: Path, clip_id: str, show: bool = False) -> Path:
             print("⚠ Confidence WhisperX tidak tersedia untuk data ini; tidak ada tanda kata otomatis. Cek dengar seluruh cue terhadap audio.")
         else:
             print("⚠ Kata dengan confidence WhisperX < 0.50 ditandai; tetap dengarkan keseluruhan cue sebelum menyetujui.")
+        glued = [t for x in cues for t in x.get("glued", [])]
+        if glued:
+            print(f"ⓘ {len(glued)} kata tanpa waktu (angka/simbol) menempel ke kata berwaktu terdekat: "
+                  + ", ".join(glued))
         print("Render terkunci sampai cue ditinjau dan disetujui user.")
     print(f"{target.relative_to(project)}: {len(cues)} cue "
           f"({min(sizes)}-{max(sizes)} {unit}), {lang}->{c['translate']}, "

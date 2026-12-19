@@ -166,16 +166,34 @@ def build_cues(words, start, end, lang="en", min_words=3, max_words=6, max_chars
     compact = lang == "zh"
     if compact:
         min_words, max_words, max_chars = 4, 14, 20
+    sep = "" if compact else " "
     rows = []
+    if lang == "ja":
+        rows = [{"word": (w.get("word") or "").strip(), "start": max(w["start"], start),
+                 "end": min(w["end"], end)} for w in words
+                if w.get("start") is not None and w.get("end") is not None
+                and (w.get("word") or "").strip() and min(w["end"], end) > max(w["start"], start)]
+        return ja_cues(rows, start, max_gap, max_dur)
+    # Token tanpa timestamp (angka/simbol dari WhisperX) menempel ke kata berwaktu
+    # terdekat agar tidak hilang dari caption; waktunya ikut host, tanpa timing karangan.
+    pending = []
     for w in words:
+        text = (w.get("word") or "").strip()
         if w.get("start") is None or w.get("end") is None:
+            if text:
+                pending.append(text)
             continue
         ws, we = max(w["start"], start), min(w["end"], end)
-        text = (w.get("word") or "").strip()
         if text and we > ws:
-            rows.append({"word": text, "start": ws, "end": we})
-    if lang == "ja":
-        return ja_cues(rows, start, max_gap, max_dur)
+            glued = pending
+            rows.append({"word": sep.join(pending + [text]) if glued else text,
+                         "start": ws, "end": we, "glued": glued})
+            pending = []
+        elif pending:
+            pending = []  # host terdekat di luar rentang klip: ikut dibuang
+    if pending and rows:
+        rows[-1]["word"] = sep.join([rows[-1]["word"]] + pending)
+        rows[-1]["glued"] = rows[-1].get("glued", []) + pending
 
     # 1) pecah di akhir kalimat atau jeda panjang
     chunks, cur = [], []
@@ -244,6 +262,7 @@ def build_cues(words, start, end, lang="en", min_words=3, max_words=6, max_chars
         cues.append({"start": round(g[0]["start"] - start, 3),
                      "end": round(cue_end - start, 3),
                      "text": text,
+                     "glued": [t for x in g for t in x.get("glued", [])],
                      "words": relative_words(g, start)})
     return cues
 
