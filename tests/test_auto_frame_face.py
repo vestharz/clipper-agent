@@ -1,5 +1,6 @@
 """auto_frame_face: regresi logika pemilihan speaker (skor MAR, bukan luas wajah)."""
 import numpy as np
+import pytest
 
 import auto_frame_face as af
 
@@ -82,3 +83,43 @@ def test_detect_steps_uses_sequential_decode(monkeypatch, tmp_path):
     steps, _ = af2.detect_steps("x.mp4", 0.0, 10.0, 64, 64, detect_fps=4)
     assert len(steps) == 40, len(steps)
     assert called["set"] <= 1, f"seek per step masih terjadi: {called['set']}"
+
+
+def test_detect_steps_times_are_absolute_not_double_counted(monkeypatch):
+    """Klip yang mulai di tengah video: t harus absolut (start..end), bukan start + idx/fps."""
+    import auto_frame_face as af2
+
+    class FakeCap:
+        def __init__(self):
+            self.pos = 0
+
+        def get(self, prop):
+            return 60.0
+
+        def set(self, prop, val):
+            self.pos = int(val)
+
+        def grab(self):
+            self.pos += 1
+            return True
+
+        def retrieve(self):
+            return True, np.zeros((64, 64, 3), np.uint8)
+
+        def release(self):
+            pass
+
+    class FakeCv2:
+        CAP_PROP_FPS = 0
+        CAP_PROP_POS_FRAMES = 1
+        VideoCapture = lambda p: FakeCap()
+
+    monkeypatch.setattr(af2, "_load_models", lambda: (FakeCv2, None, None, None))
+    monkeypatch.setattr(af2, "_detect_tiled", lambda cv2, mp, det, frame: [])
+
+    steps, step_s = af2.detect_steps("x.mp4", 5.0, 6.0, 64, 64, detect_fps=4)
+
+    assert len(steps) == 4, steps
+    assert steps[0]["t"] == pytest.approx(5.0, abs=1 / 60)
+    assert steps[-1]["t"] == pytest.approx(5.75, abs=step_s)
+    assert all(5.0 <= s["t"] < 6.0 for s in steps), [s["t"] for s in steps]

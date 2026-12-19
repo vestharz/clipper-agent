@@ -156,7 +156,7 @@ def detect_steps(video, start, end, width, height, detect_fps=DETECT_FPS):
                     break
                 faces = [{"box": b, "mar": _mar_box(cv2, mp, lm, frame, b)}
                          for b in _detect_tiled(cv2, mp, det, frame)]
-                steps.append({"t": start + idx / fps, "faces": faces})
+                steps.append({"t": idx / fps, "faces": faces})  # idx absolut (start_f..end_f), jangan tambah start
             idx += 1
     finally:
         cap.release()
