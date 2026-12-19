@@ -52,11 +52,19 @@ def render_inputs(project: Path, clip_id: str):
     if meta_path.exists():
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            src_w, src_h = meta.get("width"), meta.get("height")
         except ValueError:
-            pass
+            meta = {}
+        if meta:
+            if c["crop"] == "fit" or meta.get("width") is not None or meta.get("height") is not None:
+                w, h = meta.get("width"), meta.get("height")
+                if not (isinstance(w, int) and isinstance(h, int) and w > 0 and h > 0):
+                    raise ValueError(f"meta.json: width/height harus integer positif (sekarang {w!r}x{h!r})")
+            duration = meta.get("duration")
+            if isinstance(duration, (int, float)) and c["end"] > duration + 0.05:
+                raise ValueError(f"{clip_id}: out {c['end']}s melewati durasi sumber {duration}s")
+            src_w, src_h = meta.get("width"), meta.get("height")
     ass_text = ass_file(cues, c["title"], c["comment"],
-                        show_comment=c["show_comment"] in ("yes", "true", "ya", "y", "1", "on"),
+                        show_comment=c["show_comment"] == "yes",
                         crop=c["crop"], source_width=src_w, source_height=src_h,
                         credit=c.get("credit", ""),
                         cap_margin=c["cap_margin"], highlight="off" if translate else c["highlight"])

@@ -39,6 +39,16 @@ def safe_path(base, *parts):
     return target
 
 
+def parse_fps(value):
+    """'30000/1001' | '25' | None -> float; nilai rusak/penyebut 0 -> 0.0."""
+    try:
+        num, _, den = str(value or "").partition("/")
+        den_f = float(den) if den else 1.0
+        return float(num) / den_f if den_f else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def parse_time(value):
     """'72.4' | '1:12.4' | '00:01:12.400' -> detik (float)."""
     parts = value.strip().split(":")
@@ -90,7 +100,9 @@ def parse_selection(path):
             c["start"], c["end"] = parse_time(c["in"]), parse_time(c["out"])
         except ValueError as exc:
             raise ValueError(f"{cid}: waktu in/out tidak valid: {c['in']} - {c['out']}") from exc
-        if not (0 <= c["start"] < c["end"] < math.inf):
+        if not (math.isfinite(c["start"]) and math.isfinite(c["end"])):
+            raise ValueError(f"{cid}: waktu in/out harus angka berhingga")
+        if not (0 <= c["start"] < c["end"]):
             raise ValueError(f"{cid}: waktu harus berhingga, in >= 0, dan out harus setelah in")
         c.setdefault("crop", "center")
         c.setdefault("lang", "auto")
@@ -100,6 +112,13 @@ def parse_selection(path):
         c.setdefault("comment", "")
         c.setdefault("credit", "")
         c.setdefault("highlight", "word")
+        show = str(c.get("show_comment", "no")).strip().lower()
+        if show in ("yes", "true", "ya", "y", "1", "on"):
+            c["show_comment"] = "yes"
+        elif show in ("", "no", "false", "tidak", "n", "0", "off"):
+            c["show_comment"] = "no"
+        else:
+            raise ValueError(f"{cid}: show_comment harus yes/no (diterima: yes/true/ya/y/1/on atau no/false/tidak/n/0/off)")
         c.setdefault("cap_margin", "560")
         if c["crop"] not in ("center", "left", "right", "fit", "auto", "autoframe"):
             try:
@@ -329,8 +348,11 @@ def crop_box(width, height, spec):
         cw, ch = width, 2 * round((width * 16 / 9) / 2)
     x = min(max(round(center - cw / 2), 0), width - cw)
     y = (height - ch) // 2
-    for name, val in (("cw", cw), ("ch", ch), ("x", x), ("y", y)):
-        assert val >= 0, f"crop {name} negatif: {val}"
+    if cw <= 0 or ch <= 0 or width <= 0 or height <= 0:
+        raise ValueError(f"dimensi crop tidak valid: cw={cw} ch={ch} width={width} height={height}")
+    for name, val in (("x", x), ("y", y)):
+        if val < 0:
+            raise ValueError(f"crop {name} negatif: {val}")
     return cw, ch, x, y
 
 
@@ -353,6 +375,8 @@ def letterbox_margins(width=1920, height=1080):
     blok dua baris tidak berakhir di atas 78% layar — sumber sudah
     mendekati 9:16) — layout crop penuh dipakai apa adanya.
     """
+    if not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
+        raise ValueError(f"dimensi sumber harus integer positif: {width!r}x{height!r}")
     canvas_w, canvas_h = 1080, 1920
     scale = min(canvas_w / width, canvas_h / height)
     disp_h = 2 * round(height * scale / 2)  # ffmpeg: force_divisible_by=2
@@ -419,7 +443,8 @@ def ass_file(cues, title="", comment="", show_comment=False, title_seconds=3.5,
         use_k = highlight == "word" and c.get("words") and c.get("source_text", c["text"]) == c["text"]
         body = karaoke_text(c) if use_k else WHITE + ass_text(c["text"])
         events.append(f"Dialogue: 0,{ass_time(c['start'])},{ass_time(c['end'])},Cap,,0,0,0,,{body}")
-    assert events, "tidak ada cue maupun judul untuk ditulis"
+    if not events:
+        raise ValueError("tidak ada cue maupun judul untuk ditulis")
     return "\n".join(head + events) + "\n"
 
 

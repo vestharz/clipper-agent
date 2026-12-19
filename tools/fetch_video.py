@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
+from common import parse_fps
+
 DEFAULT_TIMEOUT_S = 3600        # batas satu proses yt-dlp/ffmpeg (detik)
 MAX_FILESIZE = 2 * 1024 ** 3    # 2 GiB per sumber
 MAX_DURATION_S = 4 * 3600       # 4 jam per sumber
@@ -160,11 +162,6 @@ def prepare_source(project, retry=False):
     return source, video, downloads
 
 
-def parse_rate(value):
-    num, den = value.split("/")
-    return float(num) / float(den) if float(den) else 0.0
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("project", type=Path)
@@ -227,7 +224,7 @@ def main():
         "duration": duration,
         "width": int(v["width"]),
         "height": int(v["height"]),
-        "fps": round(parse_rate(v.get("avg_frame_rate") or "0/1"), 3),
+        "fps": round(parse_fps(v.get("avg_frame_rate")), 3),
         "has_audio": has_audio,
         "file": str(video.relative_to(project)),
         "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),

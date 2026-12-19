@@ -11,7 +11,7 @@ from pathlib import Path
 from approve_cues import SCHEMA, fingerprint
 from build_subs import ass_error
 from auto_crop import best_center
-from common import crop_box, parse_selection, safe_path, validate_clip_id
+from common import crop_box, parse_fps, parse_selection, safe_path, validate_clip_id
 
 
 def crop_spec(c, meta, video: Path) -> str:
@@ -26,8 +26,14 @@ def autoframe_plan(c, meta, video: Path, project: Path, clip_id: str, no_face: b
     from auto_frame import plan_clip, to_json
     segs, method = plan_clip(video, c["start"], c["end"], meta["width"], meta["height"],
                              no_face=no_face)
+    segs = [dict(s) for s in segs if s["end"] > s["start"]]
+    if not segs:
+        # plan kosong/tak valid: jangan render tanpa segmen, pakai crop statis terbaik.
+        print(f"autoframe: plan kosong ({method}); fallback crop statis", file=sys.stderr)
+        cx = best_center(video, c["start"], c["end"], meta["width"], meta["height"])
+        segs, method = ([{"start": c["start"], "end": c["end"], "cx": int(cx),
+                          "fallback": "static-guard"}], "static")
     # Normalisasi: segmen harus kontinu menutupi [start, end] tanpa celah/overlap.
-    segs = [dict(s) for s in segs]
     segs.sort(key=lambda s: s["start"])
     segs[0]["start"] = c["start"]
     segs[-1]["end"] = c["end"]
@@ -42,6 +48,9 @@ def autoframe_plan(c, meta, video: Path, project: Path, clip_id: str, no_face: b
 def autoframe_filter(segs, start, end, width, height, cw, ch, ass: Path) -> str:
     """Filtergraph: tiap segmen di-trim+crop statis di cx-nya, lalu concat + subtitle."""
     sub = f"subtitles={esc_filter_path(ass)}"
+    segs = [s for s in segs if min(end, s["end"]) - max(start, s["start"]) > 0]
+    if not segs:
+        raise ValueError("autoframe_filter: tidak ada segmen valid setelah clamp")
     n = len(segs)
     y = max(0, min((height - ch) // 2, height - ch))
 
@@ -74,7 +83,8 @@ def esc_filter_path(path: Path) -> str:
 
 def verify(path: Path, expected_duration: float) -> None:
     probe = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format",
-                            "-of", "json", str(path)], capture_output=True, text=True)
+                            "-of", "json", str(path)], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
     if probe.returncode:
         sys.exit(f"Gagal verifikasi MP4: {probe.stderr.strip()}")
     data = json.loads(probe.stdout)
@@ -84,8 +94,7 @@ def verify(path: Path, expected_duration: float) -> None:
         sys.exit("Gagal verifikasi MP4: resolusi output harus 1080x1920.")
     if video.get("codec_name") != "h264" or audio.get("codec_name") != "aac":
         sys.exit("Gagal verifikasi MP4: perlu video H.264 dan audio AAC.")
-    num, den = map(int, video.get("avg_frame_rate", "0/1").split("/"))
-    fps = num / den if num and den else 0
+    fps = parse_fps(video.get("avg_frame_rate"))
     frames = int(video.get("nb_frames") or 0)
     # Durasi kontainer saja tidak cukup: audio bisa penuh walau gambar berhenti.
     video_len = frames / fps if frames and fps else float(video.get("duration") or 0)
@@ -145,7 +154,7 @@ def approval_error(project: Path, clip_id: str):
     return None
 
 
-def render(project: Path, clip_id: str, encoder: str, overwrite: bool = False) -> Path:
+def render(project: Path, clip_id: str, encoder: str, overwrite: bool = False, timeout: float = 0) -> Path:
     validate_clip_id(clip_id)
     project = project.resolve()
     clips = parse_selection(project / "selection.md")
@@ -202,7 +211,11 @@ def render(project: Path, clip_id: str, encoder: str, overwrite: bool = False) -
            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(tmp)]
     kept = False
     try:
-        done = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        try:
+            done = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                  timeout=timeout or None)
+        except subprocess.TimeoutExpired:
+            sys.exit(f"FFmpeg timeout setelah {timeout:.0f} detik (--timeout untuk menaikkan)")
         if done.returncode:
             sys.exit(f"FFmpeg gagal render (exit {done.returncode}):\n{done.stderr.strip()}")
         # "Glyph ... not found, selecting one more font" bisa berakhir dengan fallback yang berhasil.
@@ -231,8 +244,10 @@ if __name__ == "__main__":
     ap.add_argument("--encoder", choices=["nvenc", "x264"], default="x264")
     ap.add_argument("--overwrite", action="store_true",
                     help="ganti output <clip>_9x16.mp4 yang sudah ada (default: versi baru _v2, _v3, ...)")
+    ap.add_argument("--timeout", type=float, default=0,
+                    help="batas waktu proses FFmpeg render dalam detik (0 = tanpa batas)")
     a = ap.parse_args()
     project = a.project.resolve()
     for cid in ([validate_clip_id(c) for c in a.clips]
                 or list(parse_selection(project / "selection.md"))):
-        render(project, cid, a.encoder, overwrite=a.overwrite)
+        render(project, cid, a.encoder, overwrite=a.overwrite, timeout=a.timeout)
