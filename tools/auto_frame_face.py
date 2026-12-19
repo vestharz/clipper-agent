@@ -151,17 +151,18 @@ def _pearson(a, b):
 
 
 def _load_models():
+    # Cek model dulu (offline, tanpa import berat) supaya pesan "belum ada" muncul
+    # bahkan saat cv2/mediapipe tidak terpasang.
+    det_model, lm_model = model_path("blaze_face_short_range.tflite"), model_path("face_landmarker.task")
     import cv2  # noqa: F401  (ImportError -> fallback fase 1)
     import mediapipe as mp
     from mediapipe.tasks import python
     from mediapipe.tasks.python import vision
     det = vision.FaceDetector.create_from_options(vision.FaceDetectorOptions(
-        base_options=python.BaseOptions(model_asset_path=str(
-            model_path("blaze_face_short_range.tflite"))),
+        base_options=python.BaseOptions(model_asset_path=str(det_model)),
         running_mode=vision.RunningMode.IMAGE, min_detection_confidence=DET_CONF))
     lm = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
-        base_options=python.BaseOptions(model_asset_path=str(
-            model_path("face_landmarker.task"))),
+        base_options=python.BaseOptions(model_asset_path=str(lm_model)),
         running_mode=vision.RunningMode.IMAGE, num_faces=1))
     return cv2, mp, det, lm
 
