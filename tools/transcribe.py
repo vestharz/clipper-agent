@@ -29,7 +29,16 @@ def transcript_source(project):
     return source if isinstance(source, dict) else None
 
 
-def should_transcribe(project, model, compute="int8", language=None, force=False):
+def _norm_range(start, end):
+    if start is None and end is None:
+        return None
+    if start is None or end is None or not (0 <= start < end):
+        raise ValueError("range butuh start >= 0 dan end > start")
+    return [round(float(start), 3), round(float(end), 3)]
+
+
+def should_transcribe(project, model, compute="int8", language=None, force=False,
+                      start=None, end=None):
     """False hanya bila transcript/words.json yakin berasal dari video dan opsi ASR yang sama."""
     if force:
         return True
@@ -42,6 +51,8 @@ def should_transcribe(project, model, compute="int8", language=None, force=False
         return words.stat().st_mtime < video.stat().st_mtime
     if (source.get("model"), source.get("compute"), source.get("language")) != (model, compute, language):
         return True
+    if source.get("range") != _norm_range(start, end):
+        return True
     return source.get("sha256") != video_digest(video)
 
 
@@ -51,8 +62,14 @@ def write_json(path, data):
     tmp.replace(path)
 
 
-def transcribe(project, model="large-v3", compute="int8", language=None):
-    """Jalankan WhisperX; torch/whisperx diimpor di sini supaya --help dan tes tidak butuh GPU."""
+def transcribe(project, model="large-v3", compute="int8", language=None,
+               batch_size=8, beam_size=1, start=None, end=None):
+    """Jalankan WhisperX; torch/whisperx diimpor di sini supaya --help dan tes tidak butuh GPU.
+
+    `start`/`end` (detik, opsional): transkripsi hanya jendela itu -> timestamp tetap
+    absolut terhadap video. Untuk video panjang + klip pendek ini ~100x lebih cepat
+    dari transkripsi penuh (mis. 22 dtk klip vs 63 mnt video).
+    """
     cache_dirs()
     import torch
     import whisperx
@@ -66,17 +83,26 @@ def transcribe(project, model="large-v3", compute="int8", language=None):
     if device == "cpu":
         print("PERINGATAN: CUDA tidak tersedia, memakai CPU (jauh lebih lambat)", file=sys.stderr)
 
+    offset = 0.0
     clock = time.perf_counter()
     seconds = {}
     audio = whisperx.load_audio(str(video))
+    if start is not None or end is not None:
+        rng = _norm_range(start, end)
+        offset = rng[0]
+        audio = audio[int(rng[0] * 16000):int(rng[1] * 16000)]
     seconds["audio"] = round(time.perf_counter() - clock, 2)
 
     clock = time.perf_counter()
-    asr = whisperx.load_model(model, device, compute_type=compute, language=language)
+    # Silero VAD jauh lebih cepat dari pyannote; greedy (beam_size=1) ~1,7x lebih cepat
+    # dari beam 5 dengan teks hampir identik (diuji 300 dtk: perbedaan hanya tanda baca).
+    asr = whisperx.load_model(model, device, compute_type=compute, language=language,
+                              vad_method="silero",
+                              asr_options={"beam_size": beam_size, "best_of": beam_size})
     seconds["model"] = round(time.perf_counter() - clock, 2)
 
     clock = time.perf_counter()
-    result = asr.transcribe(audio, batch_size=4)
+    result = asr.transcribe(audio, batch_size=batch_size)
     seconds["transcribe"] = round(time.perf_counter() - clock, 2)
     lang = result["language"]
 
@@ -86,18 +112,21 @@ def transcribe(project, model="large-v3", compute="int8", language=None):
                              return_char_alignments=False)
     seconds["align"] = round(time.perf_counter() - clock, 2)
 
-    words = [{"word": w.get("word", ""), "start": w.get("start"), "end": w.get("end"),
+    words = [{"word": w.get("word", ""),
+              "start": w["start"] + offset if w.get("start") is not None else None,
+              "end": w["end"] + offset if w.get("end") is not None else None,
               **({"score": w["score"]} if isinstance(w.get("score"), (int, float)) else {})}
              for s in aligned["segments"] for w in s.get("words", [])]
     timed = [w for w in words if w["start"] is not None]
     if not timed:
         sys.exit("tidak ada kata bertimestamp; audio mungkin tanpa suara")
-    if any(x["start"] > y["start"] for x, y in zip(timed, timed[1:])):
+    if any(w["start"] > y["start"] for w, y in zip(timed, timed[1:])):
         raw = out / "raw_error.json"
         write_json(raw, aligned)  # hasil align GPU tidak hilang walau words.json ditolak
         sys.exit(f"urutan waktu kata tidak naik; jangan pakai words.json ini. Hasil mentah: {raw}")
 
-    segments = [{"id": i + 1, "start": round(s["start"], 3), "end": round(s["end"], 3),
+    segments = [{"id": i + 1, "start": round(s["start"] + offset, 3),
+                 "end": round(s["end"] + offset, 3),
                  "text": s["text"].strip()} for i, s in enumerate(aligned["segments"])]
     # words.json adalah penanda resume: tulis berkas turunannya dulu supaya run yang mati di tengah
     # tidak membuat resume melewati lang.txt/transcript.md yang belum diperbarui.
@@ -105,6 +134,9 @@ def transcribe(project, model="large-v3", compute="int8", language=None):
 
     md = [f"# Transkrip ({lang}, {len(timed)} kata bertimestamp)", "",
           "Nomor kurung siku dipakai saat menandai kandidat; waktu absolut dari awal video.", ""]
+    if start is not None or end is not None:
+        md.insert(2, f"Catatan: hanya jendela {fmt(offset)}–{fmt(offset + (rng[1] - rng[0]))} "
+                     "yang ditranskripsi (--start/--end).")
     for s in segments:
         md.append(f"[{s['id']}] {fmt(s['start'])}-{fmt(s['end'])}  {s['text']}")
     (out / "transcript.md").write_text("\n".join(md) + "\n", encoding="utf-8")
@@ -112,7 +144,8 @@ def transcribe(project, model="large-v3", compute="int8", language=None):
     data = {"model": model, "compute": compute, "device": device, "language": lang,
             "timed_words": len(timed), "words": words, "segments": segments,
             "seconds": seconds,
-            "source": {"sha256": source_sha, "model": model, "compute": compute, "language": language}}
+            "source": {"sha256": source_sha, "model": model, "compute": compute,
+                       "language": language, "range": _norm_range(start, end)}}
     write_json(out / "words.json", data)
     print(json.dumps({"language": lang, "segments": len(segments), "timed_words": len(timed),
                       "device": device, "model": model, "seconds": seconds}, ensure_ascii=False))
@@ -124,6 +157,13 @@ def main():
     ap.add_argument("--model", default="large-v3")
     ap.add_argument("--compute", default="int8")
     ap.add_argument("--language", default=None, help="kode bahasa (id/en/ja/…); kosong = deteksi otomatis")
+    ap.add_argument("--batch-size", type=int, default=8, help="batch ASR (default 8; naikkan jika VRAM cukup)")
+    ap.add_argument("--beam-size", type=int, default=1,
+                    help="beam ASR (default 1 = greedy, ~1,7x lebih cepat dari 5)")
+    ap.add_argument("--start", type=float, default=None,
+                    help="detik awal; transkripsi hanya jendela --start..--end (timestamp tetap absolut)")
+    ap.add_argument("--end", type=float, default=None,
+                    help="detik akhir jendela transkripsi (wajib bersama --start)")
     ap.add_argument("--resume", action=argparse.BooleanOptionalAction, default=True,
                     help="lewati transkripsi bila words.json cocok dengan video, model, compute, dan language")
     a = ap.parse_args()
@@ -132,11 +172,13 @@ def main():
     video = project / "source" / "video.mp4"
     if not video.exists():
         sys.exit(f"tidak ada {video}; jalankan fetch_video.py dulu")
-    if not should_transcribe(project, a.model, a.compute, a.language, force=not a.resume):
+    if not should_transcribe(project, a.model, a.compute, a.language, force=not a.resume,
+                             start=a.start, end=a.end):
         print(json.dumps({"resumed": True, "model": a.model,
                           "words_json": str(project / "transcript" / "words.json")}, ensure_ascii=False))
         return
-    transcribe(project, a.model, a.compute, a.language)
+    transcribe(project, a.model, a.compute, a.language,
+               batch_size=a.batch_size, beam_size=a.beam_size, start=a.start, end=a.end)
 
 
 def fmt(t):

@@ -65,6 +65,28 @@ def test_resume_reruns_when_the_asr_options_changed(project, local_video):
     assert transcribe.should_transcribe(project, "large-v3", "int8", None) is False
 
 
+def test_resume_reruns_when_the_range_changed(project, local_video):
+    fake_transcript(project, local_video)
+
+    assert transcribe.should_transcribe(project, "large-v3", "int8", None,
+                                        start=10.0, end=20.0) is True
+    words = words_file(project)
+    data = json.loads(words.read_text(encoding="utf-8"))
+    data["source"]["range"] = [10.0, 20.0]
+    words.write_text(json.dumps(data), encoding="utf-8")
+    assert transcribe.should_transcribe(project, "large-v3", "int8", None,
+                                        start=10.0, end=20.0) is False
+    assert transcribe.should_transcribe(project, "large-v3", "int8", None) is True
+
+
+def test_norm_range_validation():
+    assert transcribe._norm_range(None, None) is None
+    with pytest.raises(ValueError):
+        transcribe._norm_range(10, None)
+    with pytest.raises(ValueError):
+        transcribe._norm_range(10, 5)
+
+
 def test_force_ignores_a_matching_transcript(project, local_video):
     fake_transcript(project, local_video)
 

@@ -1,11 +1,12 @@
 """auto_crop: pilih jendela crop 9:16 terbaik dari skor aktivitas kolom."""
 import subprocess
+import sys
 
 import numpy as np
 import pytest
 
 import auto_crop
-from conftest import needs_ffmpeg
+from conftest import TOOLS, needs_ffmpeg, needs_libass
 
 
 def test_best_window_finds_the_busy_region():
@@ -77,6 +78,15 @@ def test_parse_selection_accepts_auto(tmp_path):
     assert parse_selection(path)["clip01"]["crop"] == "auto"
 
 
+def test_parse_selection_accepts_autoframe(tmp_path):
+    from common import parse_selection
+    path = tmp_path / "selection.md"
+    path.write_text("## clip01\nin: 00:00:00.000\nout: 00:00:05.000\ncrop: autoframe\n",
+                    encoding="utf-8")
+
+    assert parse_selection(path)["clip01"]["crop"] == "autoframe"
+
+
 def test_crop_spec_passes_manual_specs_through(tmp_path):
     from render_clip import crop_spec
     meta = {"width": 1920, "height": 1080}
@@ -102,3 +112,38 @@ def test_row_weights_peak_around_forty_percent(width, height):
 
     assert weights.argmax() == pytest.approx(0.4 * height, abs=2)
     assert weights.sum() > 0
+
+
+@needs_ffmpeg
+def test_autoframe_plan_returns_continuous_segments(tmp_path):
+    """crop: autoframe -> segmen kontinu menutup [start, end], cx dalam batas 9:16."""
+    import auto_frame
+    score = np.zeros(200)
+    score[140:170] = 5.0
+    centers = [{"t": i * 0.5, "cx": 640 if i < 2 else 1280, "score": float(score.sum()),
+                "score_arr": score, "grid_w": 200, "win": 40} for i in range(4)]
+    segs = auto_frame.segments_from_centers(centers, 0.0, 2.0, 1920, 1080, 608)
+    assert segs[0]["start"] == 0.0 and segs[-1]["end"] == 2.0
+    for a, b in zip(segs, segs[1:]):
+        assert a["end"] == b["start"]
+    for s in segs:
+        assert 304 <= s["cx"] <= 1920 - 304
+
+
+@needs_libass
+def test_render_autoframe_pipeline(video_project):
+    """crop: autoframe end-to-end: plan columns (mediapipe absen), render 1080x1920, verify."""
+    from build_subs import build
+    from conftest import write_selection
+    from helpers import probe, streams
+    import render_clip
+    write_selection(video_project, crop="autoframe")
+    build(video_project, "clip01")
+    subprocess.run([sys.executable, str(TOOLS / "approve_cues.py"), str(video_project),
+                    "clip01", "--i-reviewed"], check=True, capture_output=True, text=True)
+    out = render_clip.render(video_project, "clip01", "x264")
+    info = probe(out)
+    video = streams(out)["video"]
+    assert (video["width"], video["height"]) == (1080, 1920)
+    assert abs(float(info["format"]["duration"]) - 3.2) < 0.25
+    assert (video_project / "crop_plan" / "clip01.json").exists()

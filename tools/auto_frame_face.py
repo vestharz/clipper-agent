@@ -1,0 +1,307 @@
+"""Fase 2 fitur autoframe: deteksi wajah + speaker aktif (MediaPipe + MAR + audio).
+
+Opsional. Butuh `mediapipe` di .venv dan 2 model (~4 MB) di cache/autoframe.
+Tanpa itu `plan_face` melempar ImportError/Error dan `auto_frame.plan_clip`
+otomatis fallback ke Fase 1 (kolom) lalu crop statis.
+
+Konsep dipelajari dari YaClip (ditulis ulang):
+  - BlazeFace tiling 2x2 + upscale agar wajah kecil di kerumunan terdeteksi
+  - FaceLandmarker pada ROI wajah -> MAR (mulut) 13/14, 81/178, 311/402, 78/308
+  - skor speaker = std(MAR) x Pearson(motion MAR, audio RMS)
+  - audio RMS via FFmpeg PCM 16 kHz
+"""
+import subprocess
+
+import numpy as np
+
+from common import ROOT
+
+DETECT_FPS = 4
+HEADROOM_FACTOR = 0.18
+LIP_ACTIVITY_WINDOW_S = 0.8
+LIP_ACTIVITY_MIN = 0.003
+COHERENCE_MIN = 0.25
+AV_SYNC_WINDOW_S = 1.0
+VOICE_FLOOR_FACTOR = 0.5
+SPEAKER_SWITCH_MARGIN = 1.5
+MAR_VERTICAL_PAIRS = ((13, 14), (81, 178), (311, 402))
+MAR_WIDTH_PAIR = (78, 308)
+TILES = 2
+TILE_SCALE = 2.0
+DET_CONF = 0.2
+DET_URL = ("https://storage.googleapis.com/mediapipe-models/face_detector/"
+           "blaze_face_short_range/float16/1/blaze_face_short_range.tflite")
+LANDMARKER_URL = ("https://storage.googleapis.com/mediapipe-models/face_landmarker/"
+                  "face_landmarker/float16/1/face_landmarker.task")
+MODELS_DIR = ROOT / "cache" / "autoframe"
+
+
+def _ensure(url, name):
+    p = MODELS_DIR / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if not p.exists():
+        import urllib.request
+        tmp = p.with_suffix(p.suffix + ".part")
+        urllib.request.urlretrieve(url, str(tmp))
+        tmp.replace(p)
+    return p
+
+
+def _iou(a, b):
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    x1, y1 = max(ax, bx), max(ay, by)
+    x2, y2 = min(ax + aw, bx + bw), min(ay + ah, by + bh)
+    inter = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+    union = aw * ah + bw * bh - inter
+    return inter / union if union > 0 else 0.0
+
+
+def _dedupe(boxes, thr=0.35):
+    kept = []
+    for b in sorted(boxes, key=lambda b: b[2] * b[3], reverse=True):
+        if all(_iou(b, k) < thr for k in kept):
+            kept.append(b)
+    return kept
+
+
+def _dist(a, b):
+    return float(np.hypot(a.x - b.x, a.y - b.y))
+
+
+def _mar(lms):
+    mw = _dist(lms[MAR_WIDTH_PAIR[0]], lms[MAR_WIDTH_PAIR[1]])
+    if mw <= 1e-6:
+        return 0.0
+    mv = sum(_dist(lms[a], lms[b]) for a, b in MAR_VERTICAL_PAIRS) / len(MAR_VERTICAL_PAIRS)
+    return mv / mw
+
+
+def _pearson(a, b):
+    if len(a) < 3 or len(b) < 3:
+        return 0.0
+    a, b = np.asarray(a), np.asarray(b)
+    if a.std() < 1e-9 or b.std() < 1e-9:
+        return 0.0
+    return max(0.0, float(np.corrcoef(a, b)[0, 1]))
+
+
+def _load_models():
+    import cv2  # noqa: F401  (ImportError -> fallback fase 1)
+    import mediapipe as mp
+    from mediapipe.tasks import python
+    from mediapipe.tasks.python import vision
+    det = vision.FaceDetector.create_from_options(vision.FaceDetectorOptions(
+        base_options=python.BaseOptions(model_asset_path=str(
+            _ensure(DET_URL, "blaze_face_short_range.tflite"))),
+        running_mode=vision.RunningMode.IMAGE, min_detection_confidence=DET_CONF))
+    lm = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
+        base_options=python.BaseOptions(model_asset_path=str(
+            _ensure(LANDMARKER_URL, "face_landmarker.task"))),
+        running_mode=vision.RunningMode.IMAGE, num_faces=1))
+    return cv2, mp, det, lm
+
+
+def _detect_tiled(cv2, mp, det, frame):
+    h, w = frame.shape[:2]
+    boxes = []
+    for gy in range(TILES):
+        for gx in range(TILES):
+            tile = frame[gy * h // TILES:(gy + 1) * h // TILES,
+                         gx * w // TILES:(gx + 1) * w // TILES]
+            tile = cv2.resize(tile, None, fx=TILE_SCALE, fy=TILE_SCALE)
+            rgb = cv2.cvtColor(tile, cv2.COLOR_BGR2RGB)
+            res = det.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb))
+            for d in (res.detections or []):
+                b = d.bounding_box
+                boxes.append((b.origin_x / TILE_SCALE + gx * w / TILES,
+                              b.origin_y / TILE_SCALE + gy * h / TILES,
+                              b.width / TILE_SCALE, b.height / TILE_SCALE))
+    return _dedupe(boxes)
+
+
+def _mar_box(cv2, mp, lm, frame, box):
+    h, w = frame.shape[:2]
+    x, y, bw, bh = box
+    cx, cy = x + bw / 2, y + bh / 2
+    half = max(bw, bh) * 0.8
+    x1, y1 = int(max(0, cx - half)), int(max(0, cy - half))
+    x2, y2 = int(min(w, cx + half)), int(min(h, cy + half))
+    if x2 - x1 < 16 or y2 - y1 < 16:
+        return 0.0
+    crop = cv2.resize(frame[y1:y2, x1:x2], (192, 192))
+    rgb = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
+    res = lm.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb))
+    return _mar(res.face_landmarks[0]) if res.face_landmarks else 0.0
+
+
+def detect_steps(video, start, end, width, height, detect_fps=DETECT_FPS):
+    cv2, mp, det, lm = _load_models()
+    cap = cv2.VideoCapture(str(video))
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    start_f, end_f = int(round(start * fps)), int(round(end * fps))
+    interval = max(1, int(round(fps / detect_fps)))
+    steps = []
+    try:
+        # Seek sekali di awal, lalu decode sequential (grab) — cap.set per step
+        # sangat lambat di 60 fps 1080p (puluhan kali lebih lambat dari grab).
+        cap.set(cv2.CAP_PROP_POS_FRAMES, start_f)
+        idx = start_f
+        while idx < end_f:
+            if not cap.grab():
+                break
+            if (idx - start_f) % interval == 0:
+                ret, frame = cap.retrieve()
+                if not ret:
+                    break
+                faces = [{"box": b, "mar": _mar_box(cv2, mp, lm, frame, b)}
+                         for b in _detect_tiled(cv2, mp, det, frame)]
+                steps.append({"t": start + idx / fps, "faces": faces})
+            idx += 1
+    finally:
+        cap.release()
+        for tool in (det, lm):
+            try:
+                tool.close()
+            except Exception:
+                pass
+    return steps, interval / fps
+
+
+def audio_rms(video, start, end, step_seconds):
+    """RMS envelope per step via FFmpeg PCM f32le mono 16k."""
+    if end <= start or step_seconds <= 0:
+        return []
+    cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-ss", f"{start:.3f}",
+           "-t", f"{end - start:.3f}", "-i", str(video), "-vn", "-ac", "1", "-ar", "16000",
+           "-f", "f32le", "-"]
+    done = subprocess.run(cmd, capture_output=True, check=True)
+    samples = np.frombuffer(done.stdout, np.float32)
+    n = int(round(step_seconds * 16000))
+    if n <= 0:
+        return []
+    return [float(np.sqrt(np.mean(chunk ** 2))) for chunk in
+            (samples[i:i + n] for i in range(0, len(samples), n)) if len(chunk)]
+
+
+def track(steps, width):
+    """Id stabil per wajah: jarak pusat relatif (deteksi tiling sparse)."""
+    tracks, out = [], []
+    for st in steps:
+        mapped, used = [], set()
+        for f in st["faces"]:
+            box = f["box"]
+            cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
+            fid, best = -1, 0.15 * width
+            for j, tr in enumerate(tracks):
+                if j in used:
+                    continue
+                d = float(np.hypot(cx - tr["cx"], cy - tr["cy"]))
+                if d < best:
+                    fid, best = j, d
+            if fid == -1:
+                fid = len(tracks)
+                tracks.append({"cx": cx, "cy": cy})
+            else:
+                used.add(fid)
+                tracks[fid] = {"cx": cx, "cy": cy}
+            mapped.append((fid, box, f["mar"]))
+        out.append({"t": st["t"], "faces": mapped})
+    return out
+
+
+def speaker_centers(steps, audio, step_s, width):
+    tracked = track(steps, width)
+    n = len(tracked)
+    ids = sorted({fid for s in tracked for fid, _, _ in s["faces"]})
+    if not ids:
+        return []
+    out = []
+    dummy = {"score_arr": np.ones(1), "grid_w": 1, "win": 1}
+    if len(ids) == 1:
+        for s in tracked:
+            if not s["faces"]:
+                if out:
+                    out.append({**out[-1], "t": s["t"]})
+                continue
+            _, box, _ = s["faces"][0]
+            out.append({"t": s["t"], "cx": int(box[0] + box[2] / 2),
+                        "cy": int(box[1] + box[3] / 2 - box[3] * HEADROOM_FACTOR),
+                        "speaker": 0, "score": 1.0, **dummy})
+        return out
+
+    mar_series = {fid: [None] * n for fid in ids}
+    for i, s in enumerate(tracked):
+        for fid, _b, mar in s["faces"]:
+            mar_series[fid][i] = mar
+    motion = {}
+    for fid in ids:
+        m, prev = [0.0] * n, None
+        for i, v in enumerate(mar_series[fid]):
+            if v is not None and prev is not None:
+                m[i] = abs(v - prev)
+            if v is not None:
+                prev = v
+        motion[fid] = m
+
+    voiced = [True] * n
+    if audio:
+        pos = [r for r in audio if r > 0]
+        if pos:
+            thr = float(np.median(pos)) * VOICE_FLOOR_FACTOR
+            voiced = [i < len(audio) and audio[i] >= thr for i in range(n)]
+    act_win = max(2, round(LIP_ACTIVITY_WINDOW_S / step_s))
+    sync_win = max(3, round(AV_SYNC_WINDOW_S / step_s))
+    active = None
+    for i, s in enumerate(tracked):
+        faces = {fid: b for fid, b, _ in s["faces"]}
+        if not faces:
+            if out:
+                out.append({**out[-1], "t": s["t"]})
+            continue
+        lo = max(0, i - act_win + 1)
+        activity = {}
+        for fid in faces:
+            vals = [v for v in mar_series[fid][lo:i + 1] if v is not None]
+            activity[fid] = float(np.std(vals)) if len(vals) >= 2 else 0.0
+        slo = max(0, i - sync_win + 1)
+        coherence = {fid: (_pearson(motion[fid][slo:i + 1], audio[slo:i + 1])
+                           if audio and i + 1 - slo >= 3 else 1.0) for fid in faces}
+        eligible = [fid for fid in faces if activity[fid] >= LIP_ACTIVITY_MIN
+                    and (not audio or coherence[fid] >= COHERENCE_MIN)]
+        score = {fid: activity[fid] * coherence[fid] for fid in faces}
+        if active is None or active not in faces:
+            active = (max(eligible, key=lambda f: score[f]) if eligible
+                      else max(faces, key=lambda f: faces[f][2] * faces[f][3]))
+        elif voiced[i] and eligible:
+            best = max(eligible, key=lambda f: score[f])
+            if best != active and score[best] > score.get(active, 0.0) * SPEAKER_SWITCH_MARGIN:
+                active = best
+        box = faces[active]
+        out.append({"t": s["t"], "cx": int(box[0] + box[2] / 2),
+                    "cy": int(box[1] + box[3] / 2 - box[3] * HEADROOM_FACTOR),
+                    "speaker": active, "score": float(score[active] + 1e-6), **dummy})
+    return out
+
+
+def plan_face(video, start, end, width, height, **kw):
+    """Fase 2: crop plan wajah + speaker aktif. Return list segmen atau [] kalau tak ada wajah."""
+    from auto_frame import MAX_SEGMENTS_PER_MIN, segments_from_centers
+    steps, step_s = detect_steps(video, start, end, width, height,
+                                 detect_fps=kw.get("detect_fps", DETECT_FPS))
+    if not steps:
+        return []
+    audio = audio_rms(video, start, end, step_s)
+    centers = speaker_centers(steps, audio, step_s, width)
+    if not centers:
+        return []
+    kw.setdefault("require_switch_margin", False)
+    kw.setdefault("window", step_s)
+    crop_w = 2 * round(height * 9 / 32)
+    segs = segments_from_centers(centers, start, end, width, height, crop_w, **kw)
+    max_per_min = kw.get("max_segments_per_min", MAX_SEGMENTS_PER_MIN)
+    duration_min = max(1e-6, (end - start) / 60.0)
+    if len(segs) > max_per_min * duration_min + 1:
+        # terlalu banyak lompatan untuk footage ini -> biar plan_clip fallback ke fase kolom
+        return []
+    return segs

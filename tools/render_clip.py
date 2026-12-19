@@ -18,6 +18,48 @@ def crop_spec(c, meta, video: Path) -> str:
     return str(best_center(video, c["start"], c["end"], meta["width"], meta["height"]))
 
 
+def autoframe_plan(c, meta, video: Path, project: Path, clip_id: str, no_face: bool = False):
+    """Hitung crop plan dinamis (segmen {start,end,cx}) dan simpan ke projects/<job>/crop_plan/."""
+    from auto_frame import plan_clip, to_json
+    segs, method = plan_clip(video, c["start"], c["end"], meta["width"], meta["height"],
+                             no_face=no_face)
+    # Normalisasi: segmen harus kontinu menutupi [start, end] tanpa celah/overlap.
+    segs = [dict(s) for s in segs]
+    segs.sort(key=lambda s: s["start"])
+    segs[0]["start"] = c["start"]
+    segs[-1]["end"] = c["end"]
+    for prev, cur in zip(segs, segs[1:]):
+        cur["start"] = prev["end"]
+    out = project / "crop_plan" / f"{clip_id}.json"
+    out.parent.mkdir(exist_ok=True)
+    out.write_text(to_json(segs, method), encoding="utf-8")
+    return segs, method, out
+
+
+def autoframe_filter(segs, start, end, width, height, cw, ch, ass: Path) -> str:
+    """Filtergraph: tiap segmen di-trim+crop statis di cx-nya, lalu concat + subtitle."""
+    sub = f"subtitles='{esc_filter_path(ass)}'"
+    n = len(segs)
+    y = max(0, min((height - ch) // 2, height - ch))
+
+    def seg_chain(prefix, i, s):
+        a = max(0.0, s["start"] - start)
+        b = min(end, s["end"]) - start
+        x = max(0, min(int(round(s["cx"] - cw / 2)), width - cw))
+        return (f"{prefix}trim=start={a:.3f}:end={b:.3f},setpts=PTS-STARTPTS,"
+                f"crop={cw}:{ch}:{x}:{y},scale=1080:1920:flags=lanczos,setsar=1")
+
+    if n == 1:
+        return seg_chain("[0:v]", 0, segs[0]) + f",{sub}[v]"
+    parts = [f"[0:v]split={n}" + "".join(f"[s{i}]" for i in range(n))]
+    labels = []
+    for i, s in enumerate(segs):
+        parts.append(seg_chain(f"[s{i}]", i, s) + f"[c{i}]")
+        labels.append(f"[c{i}]")
+    parts.append("".join(labels) + f"concat=n={n}:v=1:a=0,{sub}[v]")
+    return ";".join(parts)
+
+
 def esc_filter_path(path: Path) -> str:
     # ffmpeg filtergraph: C:/x -> C\:/x; , ; [ ] dan ' memisah/mengapit opsi filter
     return re.sub(r"([:;,\[\]'])", r"\\\1", str(path).replace("\\", "/"))
@@ -85,21 +127,35 @@ def render(project: Path, clip_id: str, encoder: str) -> Path:
         shape = "letterbox"
         base_filter = ("scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,"
                        "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=0x16191f,setsar=1,")
+        vf = base_filter + f"subtitles='{esc_filter_path(ass)}'"
+        fc = None
+    elif c["crop"] == "autoframe":
+        segs, method, plan_path = autoframe_plan(c, meta, project / meta["file"], project, clip_id)
+        cw, ch, _x, _y = crop_box(meta["width"], meta["height"], "center")
+        shape = f"autoframe({method}, {len(segs)} segmen)"
+        fc = autoframe_filter(segs, c["start"], c["end"], meta["width"], meta["height"],
+                              cw, ch, ass)
+        vf = None
     else:
         cw, ch, x, y = crop_box(meta["width"], meta["height"], crop_spec(c, meta, project / meta["file"]))
         shape = f"crop={cw}x{ch}+{x}+{y}"
         base_filter = f"crop={cw}:{ch}:{x}:{y},scale=1080:1920:flags=lanczos,setsar=1,"
+        vf = base_filter + f"subtitles='{esc_filter_path(ass)}'"
+        fc = None
     out = project / "output" / f"{clip_id}_9x16.mp4"
     out.parent.mkdir(exist_ok=True)
     tmp = out.with_suffix(".part.mp4")
-    vf = base_filter + f"subtitles='{esc_filter_path(ass)}'"
     venc = (["-c:v", "h264_nvenc", "-preset", "p5", "-cq", "21"] if encoder == "nvenc"
             else ["-c:v", "libx264", "-preset", "medium", "-crf", "20"])
     # -ss sebelum -i = seek akurat (ffmpeg modern decode sejak keyframe), timestamp output mulai 0
     duration = c["end"] - c["start"]
     cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info", "-nostats", "-y",
-           "-ss", f"{c['start']:.3f}", "-i", str(project / meta["file"]), "-t", f"{duration:.3f}",
-           "-vf", vf, *venc, "-pix_fmt", "yuv420p",
+           "-ss", f"{c['start']:.3f}", "-i", str(project / meta["file"]), "-t", f"{duration:.3f}"]
+    if fc is not None:
+        cmd = [*cmd, "-filter_complex", fc, "-map", "[v]", "-map", "0:a:0?"]
+    else:
+        cmd = [*cmd, "-vf", vf]
+    cmd = [*cmd, *venc, "-pix_fmt", "yuv420p",
            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(tmp)]
     try:
         done = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
