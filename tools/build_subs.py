@@ -8,14 +8,19 @@ from common import (ass_file, boundary_report, build_cues, parse_selection, read
                     safe_path, validate_clip_id)
 
 
-def build(project: Path, clip_id: str, show: bool = False) -> Path:
+def render_inputs(project: Path, clip_id: str):
+    """(cues, clip, lang, teks .ass) yang diharapkan dari input saat ini; murni, tanpa menulis file.
+
+    Dipakai build() untuk menulis .ass dan approve_cues/render_clip untuk memastikan
+    .ass di disk masih persis hasil input sekarang (approval tidak basi).
+    """
     validate_clip_id(clip_id)
-    project = project.resolve()
+    project = Path(project).resolve()
     clips = parse_selection(project / "selection.md")
     if clip_id not in clips:
         sys.exit(f"{clip_id} tidak ada di selection.md (ada: {', '.join(clips)})")
     c = clips[clip_id]
-    data = json.loads((project / "transcript" / "words.json").read_text(encoding="utf-8"))
+    data = json.loads(safe_path(project, "transcript", "words.json").read_text(encoding="utf-8"))
     lang = data["language"] if c["lang"] == "auto" else c["lang"]
     cues = build_cues(data["words"], c["start"], c["end"], lang=lang)
     if not cues:
@@ -40,8 +45,6 @@ def build(project: Path, clip_id: str, show: bool = False) -> Path:
         for cue, line in zip(cues, lines):
             cue["text"] = line
 
-    project.joinpath("captions").mkdir(exist_ok=True)
-    target = safe_path(project, "captions", f"{clip_id}.ass")
     # Dimensi sumber untuk layout letterbox (`fit`); tanpa meta, ass_file
     # memakai asumsi 1920x1080.
     src_w = src_h = None
@@ -52,12 +55,50 @@ def build(project: Path, clip_id: str, show: bool = False) -> Path:
             src_w, src_h = meta.get("width"), meta.get("height")
         except ValueError:
             pass
-    target.write_text(ass_file(cues, c["title"], c["comment"],
-                               show_comment=c["show_comment"].lower() in ("yes", "true", "ya"),
-                               crop=c["crop"], source_width=src_w, source_height=src_h,
-                               credit=c.get("credit", ""),
-                               cap_margin=c["cap_margin"], highlight="off" if translate else c["highlight"]),
-                      encoding="utf-8")
+    ass_text = ass_file(cues, c["title"], c["comment"],
+                        show_comment=c["show_comment"] in ("yes", "true", "ya", "y", "1", "on"),
+                        crop=c["crop"], source_width=src_w, source_height=src_h,
+                        credit=c.get("credit", ""),
+                        cap_margin=c["cap_margin"], highlight="off" if translate else c["highlight"])
+    return cues, c, lang, edge, ass_text
+
+
+STALE_ASS = ("captions/<clip>.ass tidak cocok dengan input sekarang (selection/words/translate/meta "
+             "berubah). Jalankan build_subs.py lagi lalu tampilkan --show dan minta persetujuan ulang.")
+
+
+def current_ass_text(project: Path, clip_id: str) -> str:
+    """Teks .ass yang diharapkan dari input saat ini (tanpa menulis file)."""
+    return render_inputs(project, clip_id)[4]
+
+
+def ass_error(project: Path, clip_id: str):
+    """None bila .ass di disk persis hasil input sekarang; selain itu pesan penolakan."""
+    ass = safe_path(project, "captions", f"{clip_id}.ass")
+    if not ass.exists():
+        return f"{clip_id}: .ass belum ada; jalankan build_subs.py --show dulu"
+    if ass.read_text(encoding="utf-8") != current_ass_text(project, clip_id):
+        return f"{clip_id}: {STALE_ASS}"
+    return None
+
+
+def validate_ass(project: Path, clip_id: str) -> None:
+    problem = ass_error(project, clip_id)
+    if problem:
+        sys.exit(problem)
+
+
+def build(project: Path, clip_id: str, show: bool = False) -> Path:
+    project = Path(project).resolve()
+    cues, c, lang, edge, ass_text = render_inputs(project, clip_id)
+    data = json.loads(safe_path(project, "transcript", "words.json").read_text(encoding="utf-8"))
+    translate = c["translate"] not in ("none", "", "-")
+
+    project.joinpath("captions").mkdir(exist_ok=True)
+    target = safe_path(project, "captions", f"{clip_id}.ass")
+    tmp = target.with_name(f".{target.name}.tmp")
+    tmp.write_text(ass_text, encoding="utf-8")
+    tmp.replace(target)
     unit = "karakter" if lang in ("ja", "zh") and not translate else "kata"
     sizes = [len(x["text"]) if unit == "karakter" else len(x["text"].split()) for x in cues]
     if show:

@@ -8,7 +8,8 @@ import sys
 import uuid
 from pathlib import Path
 
-from approve_cues import fingerprint
+from approve_cues import SCHEMA, fingerprint
+from build_subs import ass_error
 from auto_crop import best_center
 from common import crop_box, parse_selection, safe_path, validate_clip_id
 
@@ -120,6 +121,30 @@ def temp_path(out: Path) -> Path:
     return out.parent / f".{out.stem}.{os.getpid()}-{uuid.uuid4().hex[:8]}.part.mp4"
 
 
+STALE_INPUTS = "kedaluwarsa (input berubah)"
+
+
+def approval_error(project: Path, clip_id: str):
+    """None bila approval sah untuk input sekarang; selain itu alasan penolakan (teks)."""
+    project = Path(project).resolve()
+    approved = safe_path(project, "captions", f"{clip_id}.approved.json")
+    if not approved.exists():
+        return (f"cue {clip_id} belum disetujui user. Tampilkan `build_subs.py --show`, tunggu persetujuan, "
+                f"lalu `approve_cues.py <project> {clip_id} --i-reviewed`.")
+    try:
+        approval = json.loads(approved.read_text(encoding="utf-8"))
+    except ValueError:
+        return f"{approved.name} rusak; tampilkan ulang cue dan minta persetujuan."
+    if not isinstance(approval, dict) or approval.get("schema") != SCHEMA:
+        return f"{approved.name} skema lama/tidak dikenal; tampilkan ulang cue dan minta persetujuan."
+    problem = ass_error(project, clip_id)
+    if problem:
+        return problem
+    if approval.get("sha256") != fingerprint(project, clip_id):
+        return (f"{approved.name} {STALE_INPUTS}; jalankan build_subs.py --show lalu minta persetujuan ulang.")
+    return None
+
+
 def render(project: Path, clip_id: str, encoder: str, overwrite: bool = False) -> Path:
     validate_clip_id(clip_id)
     project = project.resolve()
@@ -130,22 +155,13 @@ def render(project: Path, clip_id: str, encoder: str, overwrite: bool = False) -
     meta = json.loads(safe_path(project, "source", "meta.json").read_text(encoding="utf-8"))
     video_src = safe_path(project, meta["file"])
     ass = safe_path(project, "captions", f"{clip_id}.ass")
-    if not ass.exists():
-        sys.exit(f"{ass} belum ada; jalankan build_subs.py dulu")
     if c["end"] > meta["duration"] + 0.05:
         sys.exit(f"{clip_id}: out {c['end']}s melewati durasi video {meta['duration']}s")
 
     # Render hanya untuk cue + judul + crop yang persis sudah disetujui user.
-    approved = safe_path(project, "captions", f"{clip_id}.approved.json")
-    if not approved.exists():
-        sys.exit(f"Render dihentikan: cue {clip_id} belum disetujui user. Tampilkan "
-                 f"`build_subs.py --show`, tunggu persetujuan, lalu `approve_cues.py <project> {clip_id} --i-reviewed`.")
-    try:
-        approval = json.loads(approved.read_text(encoding="utf-8"))
-    except ValueError:
-        sys.exit(f"{approved.name} rusak; tampilkan ulang cue dan minta persetujuan.")
-    if approval.get("sha256") != fingerprint(project, clip_id):
-        sys.exit(f"{approved.name} kedaluwarsa (cue/judul/crop berubah sejak disetujui); minta persetujuan ulang.")
+    problem = approval_error(project, clip_id)
+    if problem:
+        sys.exit(f"Render dihentikan: {problem}")
 
     if c["crop"] == "fit":  # letterbox: gambar utuh, sisa kanvas gelap
         shape = "letterbox"
