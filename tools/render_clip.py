@@ -8,7 +8,7 @@ from pathlib import Path
 
 from approve_cues import fingerprint
 from auto_crop import best_center
-from common import crop_box, parse_selection
+from common import crop_box, parse_selection, safe_path, validate_clip_id
 
 
 def crop_spec(c, meta, video: Path) -> str:
@@ -30,7 +30,7 @@ def autoframe_plan(c, meta, video: Path, project: Path, clip_id: str, no_face: b
     segs[-1]["end"] = c["end"]
     for prev, cur in zip(segs, segs[1:]):
         cur["start"] = prev["end"]
-    out = project / "crop_plan" / f"{clip_id}.json"
+    out = safe_path(project, "crop_plan", f"{clip_id}.json")
     out.parent.mkdir(exist_ok=True)
     out.write_text(to_json(segs, method), encoding="utf-8")
     return segs, method, out
@@ -100,19 +100,22 @@ def verify(path: Path, expected_duration: float) -> None:
 
 
 def render(project: Path, clip_id: str, encoder: str) -> Path:
+    validate_clip_id(clip_id)
+    project = project.resolve()
     clips = parse_selection(project / "selection.md")
     if clip_id not in clips:
         sys.exit(f"{clip_id} tidak ada di selection.md")
     c = clips[clip_id]
-    meta = json.loads((project / "source" / "meta.json").read_text(encoding="utf-8"))
-    ass = project / "captions" / f"{clip_id}.ass"
+    meta = json.loads(safe_path(project, "source", "meta.json").read_text(encoding="utf-8"))
+    video_src = safe_path(project, meta["file"])
+    ass = safe_path(project, "captions", f"{clip_id}.ass")
     if not ass.exists():
         sys.exit(f"{ass} belum ada; jalankan build_subs.py dulu")
     if c["end"] > meta["duration"] + 0.05:
         sys.exit(f"{clip_id}: out {c['end']}s melewati durasi video {meta['duration']}s")
 
     # Render hanya untuk cue + judul + crop yang persis sudah disetujui user.
-    approved = project / "captions" / f"{clip_id}.approved.json"
+    approved = safe_path(project, "captions", f"{clip_id}.approved.json")
     if not approved.exists():
         sys.exit(f"Render dihentikan: cue {clip_id} belum disetujui user. Tampilkan "
                  f"`build_subs.py --show`, tunggu persetujuan, lalu `approve_cues.py <project> {clip_id} --i-reviewed`.")
@@ -130,19 +133,19 @@ def render(project: Path, clip_id: str, encoder: str) -> Path:
         vf = base_filter + f"subtitles='{esc_filter_path(ass)}'"
         fc = None
     elif c["crop"] == "autoframe":
-        segs, method, plan_path = autoframe_plan(c, meta, project / meta["file"], project, clip_id)
+        segs, method, plan_path = autoframe_plan(c, meta, video_src, project, clip_id)
         cw, ch, _x, _y = crop_box(meta["width"], meta["height"], "center")
         shape = f"autoframe({method}, {len(segs)} segmen)"
         fc = autoframe_filter(segs, c["start"], c["end"], meta["width"], meta["height"],
                               cw, ch, ass)
         vf = None
     else:
-        cw, ch, x, y = crop_box(meta["width"], meta["height"], crop_spec(c, meta, project / meta["file"]))
+        cw, ch, x, y = crop_box(meta["width"], meta["height"], crop_spec(c, meta, video_src))
         shape = f"crop={cw}x{ch}+{x}+{y}"
         base_filter = f"crop={cw}:{ch}:{x}:{y},scale=1080:1920:flags=lanczos,setsar=1,"
         vf = base_filter + f"subtitles='{esc_filter_path(ass)}'"
         fc = None
-    out = project / "output" / f"{clip_id}_9x16.mp4"
+    out = safe_path(project, "output", f"{clip_id}_9x16.mp4")
     out.parent.mkdir(exist_ok=True)
     tmp = out.with_suffix(".part.mp4")
     venc = (["-c:v", "h264_nvenc", "-preset", "p5", "-cq", "21"] if encoder == "nvenc"
@@ -150,7 +153,7 @@ def render(project: Path, clip_id: str, encoder: str) -> Path:
     # -ss sebelum -i = seek akurat (ffmpeg modern decode sejak keyframe), timestamp output mulai 0
     duration = c["end"] - c["start"]
     cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info", "-nostats", "-y",
-           "-ss", f"{c['start']:.3f}", "-i", str(project / meta["file"]), "-t", f"{duration:.3f}"]
+           "-ss", f"{c['start']:.3f}", "-i", str(video_src), "-t", f"{duration:.3f}"]
     if fc is not None:
         cmd = [*cmd, "-filter_complex", fc, "-map", "[v]", "-map", "0:a:0?"]
     else:
@@ -181,5 +184,6 @@ if __name__ == "__main__":
     ap.add_argument("--encoder", choices=["nvenc", "x264"], default="x264")
     a = ap.parse_args()
     project = a.project.resolve()
-    for cid in a.clips or list(parse_selection(project / "selection.md")):
+    for cid in ([validate_clip_id(c) for c in a.clips]
+                or list(parse_selection(project / "selection.md"))):
         render(project, cid, a.encoder)

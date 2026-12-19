@@ -20,6 +20,25 @@ KEYS = ("in", "out", "title", "comment", "credit", "crop", "lang", "translate", 
         "cap_margin", "highlight")
 
 
+CLIP_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def validate_clip_id(clip_id):
+    """ID clip hanya boleh [A-Za-z0-9_-]; dipakai sebagai bagian path file."""
+    if not isinstance(clip_id, str) or not CLIP_ID_RE.fullmatch(clip_id):
+        raise ValueError(f"clip_id tidak aman: {clip_id!r} (hanya A-Z, a-z, 0-9, _ dan -)")
+    return clip_id
+
+
+def safe_path(base, *parts):
+    """Path di bawah `base`; tolak hasil resolve() yang keluar dari base (path traversal)."""
+    base = Path(base).resolve()
+    target = base.joinpath(*parts).resolve()
+    if not target.is_relative_to(base):
+        raise ValueError(f"path di luar project: {target}")
+    return target
+
+
 def parse_time(value):
     """'72.4' | '1:12.4' | '00:01:12.400' -> detik (float)."""
     parts = value.strip().split(":")
@@ -50,7 +69,9 @@ def parse_selection(path):
             continue
         line = raw.strip()
         if line.startswith("## "):
-            current = line[3:].strip()
+            current = validate_clip_id(line[3:].strip())
+            if current in clips:
+                raise ValueError(f"blok '## {current}' duplikat di {path}")
             clips[current] = {}
             continue
         if current and not line.startswith("#") and ":" in line:

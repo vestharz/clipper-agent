@@ -70,3 +70,56 @@ def test_validation_runs_under_optimized_python(tmp_path):
     done = subprocess.run([sys.executable, "-O", "-c", code], capture_output=True, text=True)
     assert done.returncode == 1, done.stderr
     assert "clip07" in done.stderr
+
+
+@pytest.mark.parametrize("bad", ["../outside", "..\\outside", "/etc/passwd", "C:\\temp\\x", "C:x",
+                                 "a/b", "a\\b", "", "clip 01", "clip.01", "clip;rm"])
+def test_validate_clip_id_rejects_traversal_and_unsafe_names(bad):
+    from common import validate_clip_id
+    with pytest.raises(ValueError, match="clip_id"):
+        validate_clip_id(bad)
+
+
+@pytest.mark.parametrize("good", ["clip01", "clip_02-a", "A", "0"])
+def test_validate_clip_id_accepts_safe_names(good):
+    from common import validate_clip_id
+    assert validate_clip_id(good) == good
+
+
+@pytest.mark.parametrize("heading", ["../outside", "..\\outside", "/etc/passwd", "C:\\temp\\x", "a/b"])
+def test_parse_selection_rejects_path_traversal_heading(tmp_path, heading):
+    path = write(tmp_path, f"## {heading}\nin: 00:00:00.000\nout: 00:00:01.000\n")
+    with pytest.raises(ValueError, match="clip_id"):
+        parse_selection(path)
+
+
+def test_safe_path_rejects_escape_from_project(tmp_path):
+    from common import safe_path
+    project = tmp_path / "project"
+    project.mkdir()
+    assert safe_path(project, "captions", "clip01.ass") == (project / "captions" / "clip01.ass").resolve()
+    with pytest.raises(ValueError, match="di luar"):
+        safe_path(project, "..", "outside.txt")
+    with pytest.raises(ValueError, match="di luar"):
+        safe_path(project, "C:/Windows/win.ini")
+
+
+def test_render_rejects_meta_file_outside_the_project(project):
+    import json
+    import render_clip
+    (project / "source" / "meta.json").write_text(json.dumps(
+        {"width": 1920, "height": 1080, "duration": 4.0, "file": "../outside.mp4"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="di luar"):
+        render_clip.render(project, "clip01", "x264")
+
+
+def test_build_subs_rejects_traversal_clip_argument(project):
+    from build_subs import build
+    with pytest.raises(ValueError, match="clip_id"):
+        build(project, "../clip01")
+
+
+def test_approve_rejects_traversal_clip_argument(project):
+    from approve_cues import fingerprint
+    with pytest.raises(ValueError, match="clip_id"):
+        fingerprint(project, "../clip01")

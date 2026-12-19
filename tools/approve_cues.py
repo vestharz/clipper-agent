@@ -10,12 +10,14 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from common import parse_selection
+from common import parse_selection, safe_path, validate_clip_id
 
 
 def fingerprint(project: Path, clip_id: str) -> str:
+    validate_clip_id(clip_id)
+    project = project.resolve()
     c = parse_selection(project / "selection.md")[clip_id]
-    ass = project / "captions" / f"{clip_id}.ass"
+    ass = safe_path(project, "captions", f"{clip_id}.ass")
     return hashlib.sha256(ass.read_bytes() + repr(sorted(c.items())).encode("utf-8")).hexdigest()
 
 
@@ -30,9 +32,10 @@ if __name__ == "__main__":
         sys.exit("Tambahkan --i-reviewed hanya setelah user menyetujui tabel cue.")
     project = a.project.resolve()
     for cid in a.clips:
-        if not (project / "captions" / f"{cid}.ass").exists():
+        validate_clip_id(cid)
+        if not safe_path(project, "captions", f"{cid}.ass").exists():
             sys.exit(f"{cid}: .ass belum ada; jalankan build_subs.py --show dulu")
-        out = project / "captions" / f"{cid}.approved.json"
+        out = safe_path(project, "captions", f"{cid}.approved.json")
         out.write_text(json.dumps({"clip": cid, "sha256": fingerprint(project, cid),
                                    "approved_at": datetime.now(timezone.utc).isoformat(timespec="seconds")},
                                   indent=1), encoding="utf-8")

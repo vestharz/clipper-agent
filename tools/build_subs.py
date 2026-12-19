@@ -4,10 +4,13 @@ import json
 import sys
 from pathlib import Path
 
-from common import ass_file, boundary_report, build_cues, parse_selection, read_translation
+from common import (ass_file, boundary_report, build_cues, parse_selection, read_translation,
+                    safe_path, validate_clip_id)
 
 
 def build(project: Path, clip_id: str, show: bool = False) -> Path:
+    validate_clip_id(clip_id)
+    project = project.resolve()
     clips = parse_selection(project / "selection.md")
     if clip_id not in clips:
         sys.exit(f"{clip_id} tidak ada di selection.md (ada: {', '.join(clips)})")
@@ -22,7 +25,7 @@ def build(project: Path, clip_id: str, show: bool = False) -> Path:
         sys.exit(f"{clip_id}: potongan memotong kata {edge['cut_at_in'] + edge['cut_at_out']}. "
                  "Geser in/out ke batas kata (lihat transcript/words.json).")
 
-    tr_file = project / "captions" / f"{clip_id}.translate.txt"
+    tr_file = safe_path(project, "captions", f"{clip_id}.translate.txt")
     translate = c["translate"] not in ("none", "", "-")
     for cue in cues:
         cue["source_text"] = cue["text"]
@@ -38,11 +41,11 @@ def build(project: Path, clip_id: str, show: bool = False) -> Path:
             cue["text"] = line
 
     project.joinpath("captions").mkdir(exist_ok=True)
-    target = project / "captions" / f"{clip_id}.ass"
+    target = safe_path(project, "captions", f"{clip_id}.ass")
     # Dimensi sumber untuk layout letterbox (`fit`); tanpa meta, ass_file
     # memakai asumsi 1920x1080.
     src_w = src_h = None
-    meta_path = project / "source" / "meta.json"
+    meta_path = safe_path(project, "source", "meta.json")
     if meta_path.exists():
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
@@ -97,6 +100,6 @@ if __name__ == "__main__":
     ap.add_argument("--show", action="store_true", help="cetak tabel cue untuk direview sebelum render")
     a = ap.parse_args()
     project = a.project.resolve()
-    ids = a.clips or list(parse_selection(project / "selection.md"))
+    ids = [validate_clip_id(cid) for cid in a.clips] or list(parse_selection(project / "selection.md"))
     for cid in ids:
         build(project, cid, a.show)
