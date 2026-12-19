@@ -213,3 +213,18 @@ def test_show_flags_cues_with_untimed_words(project, capsys):
     printed = capsys.readouterr().out
     assert "ⓘ angka/simbol tanpa waktu: Rp50.000" in printed
     assert "1 kata tanpa waktu" in printed, printed
+
+
+def test_japanese_caption_without_budoux_fails_with_clear_message(monkeypatch):
+    import builtins
+    import common
+    real_import = builtins.__import__
+
+    def no_budoux(name, *a, **k):
+        if name == "budoux":
+            raise ImportError("No module named 'budoux'")
+        return real_import(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", no_budoux)
+    with pytest.raises(RuntimeError, match="budoux"):
+        common.build_cues([{"word": "こん", "start": 0, "end": .2}], 0, 1, lang="ja")

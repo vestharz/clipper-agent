@@ -291,7 +291,11 @@ def ja_cues(rows, start, max_gap, max_dur):
     if not rows:
         return []
     from itertools import accumulate
-    import budoux
+    try:
+        import budoux
+    except ImportError as exc:
+        raise RuntimeError("caption Jepang butuh paket budoux (ada di requirements-test.txt; "
+                           "pasang di .venv untuk caption JA)") from exc
 
     text = "".join(r["word"] for r in rows)
     phrases = budoux.load_default_japanese_parser().parse(text)
