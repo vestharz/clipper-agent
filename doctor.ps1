@@ -12,10 +12,18 @@ if (-not $git) {
 }
 $py = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
 if (Test-Path -LiteralPath $py) {
-    & $py -c "import sys, torch; from importlib.metadata import version; print(sys.version.split()[0], 'WhisperX', version('whisperx'), 'Torch', torch.__version__, 'CUDA', torch.cuda.is_available()); assert sys.version_info[:2] == (3,11)"
-    if ($LASTEXITCODE -ne 0) { $failed = $true }
-    $mods = @('mediapipe','cv2')
-    & $py -c "import importlib.util as u, sys; [print(m + ':', 'ADA' if u.find_spec(m) else 'tidak ada (fase 2 autoframe opsional)') for m in sys.argv[1:]]" @mods
+    # Terminal Hermes menyuntik PYTHONPATH berisi site-packages Python lain; entri itu menang atas
+    # .venv dan membuat import numpy gagal. Kosongkan hanya selama skrip ini memanggil .venv.
+    $savedPythonPath = $env:PYTHONPATH
+    try {
+        $env:PYTHONPATH = ''
+        & $py -c "import sys, torch; from importlib.metadata import version; print(sys.version.split()[0], 'WhisperX', version('whisperx'), 'Torch', torch.__version__, 'CUDA', torch.cuda.is_available()); assert sys.version_info[:2] == (3,11)"
+        if ($LASTEXITCODE -ne 0) { $failed = $true }
+        $mods = @('mediapipe','cv2')
+        & $py -c "import importlib.util as u, sys; [print(m + ':', 'ADA' if u.find_spec(m) else 'tidak ada (fase 2 autoframe opsional)') for m in sys.argv[1:]]" @mods
+    } finally {
+        $env:PYTHONPATH = $savedPythonPath
+    }
 } else { Write-Warning 'Belum ada .venv; lihat README.'; $failed = $true }
 
 # Repo harus bersih dan pull hanya fast-forward, supaya update dari GitHub tidak bikin konflik.
