@@ -27,6 +27,7 @@ SPEAKER_SWITCH_MARGIN = 1.5
 MAR_VERTICAL_PAIRS = ((13, 14), (81, 178), (311, 402))
 MAR_WIDTH_PAIR = (78, 308)
 TILES = 2
+TILE_OVERLAP = 0.12   # fraksi tinggi/lebar tile; wajah di garis tengah 2x2 tidak terpotong
 TILE_SCALE = 2.0
 DET_CONF = 0.2
 DET_URL = ("https://storage.googleapis.com/mediapipe-models/face_detector/"
@@ -142,7 +143,8 @@ def _mar(lms):
 def _pearson(a, b):
     if len(a) < 3 or len(b) < 3:
         return 0.0
-    a, b = np.asarray(a), np.asarray(b)
+    n = min(len(a), len(b))  # audio dan motion bisa beda panjang (langkah hilang)
+    a, b = np.asarray(a[:n], float), np.asarray(b[:n], float)
     if a.std() < 1e-9 or b.std() < 1e-9:
         return 0.0
     return max(0.0, float(np.corrcoef(a, b)[0, 1]))
@@ -167,17 +169,24 @@ def _load_models():
 def _detect_tiled(cv2, mp, det, frame):
     h, w = frame.shape[:2]
     boxes = []
+    ov = TILE_OVERLAP
     for gy in range(TILES):
         for gx in range(TILES):
-            tile = frame[gy * h // TILES:(gy + 1) * h // TILES,
-                         gx * w // TILES:(gx + 1) * w // TILES]
+            # Tile sedikit bertumpuk supaya wajah di garis tengah tidak terbelah.
+            y0 = max(0, int(gy * h / TILES - gy * ov * h / TILES))
+            x0 = max(0, int(gx * w / TILES - gx * ov * w / TILES))
+            y1 = min(h, int((gy + 1) * h / TILES + (TILES - 1 - gy) * ov * h / TILES))
+            x1 = min(w, int((gx + 1) * w / TILES + (TILES - 1 - gx) * ov * w / TILES))
+            tile = frame[y0:y1, x0:x1]
+            if tile.size == 0:
+                continue
             tile = cv2.resize(tile, None, fx=TILE_SCALE, fy=TILE_SCALE)
             rgb = cv2.cvtColor(tile, cv2.COLOR_BGR2RGB)
             res = det.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb))
             for d in (res.detections or []):
                 b = d.bounding_box
-                boxes.append((b.origin_x / TILE_SCALE + gx * w / TILES,
-                              b.origin_y / TILE_SCALE + gy * h / TILES,
+                boxes.append((b.origin_x / TILE_SCALE + x0,
+                              b.origin_y / TILE_SCALE + y0,
                               b.width / TILE_SCALE, b.height / TILE_SCALE))
     return _dedupe(boxes)
 
@@ -237,7 +246,10 @@ def audio_rms(video, start, end, step_seconds):
     cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-ss", f"{start:.3f}",
            "-t", f"{end - start:.3f}", "-i", str(video), "-vn", "-ac", "1", "-ar", "16000",
            "-f", "f32le", "-"]
-    done = subprocess.run(cmd, capture_output=True, check=True)
+    try:
+        done = subprocess.run(cmd, capture_output=True, check=True)
+    except subprocess.CalledProcessError:
+        return []  # video tanpa trek audio: deteksi wajah tetap jalan tanpa sinyal suara
     samples = np.frombuffer(done.stdout, np.float32)
     n = int(round(step_seconds * 16000))
     if n <= 0:
@@ -246,15 +258,17 @@ def audio_rms(video, start, end, step_seconds):
             (samples[i:i + n] for i in range(0, len(samples), n)) if len(chunk)]
 
 
-def track(steps, width):
-    """Id stabil per wajah: jarak pusat relatif (deteksi tiling sparse)."""
+def track(steps, width, max_age=12):
+    """Id stabil per wajah; track yang hilang > max_age langkah dibuang agar ID tidak menumpuk."""
     tracks, out = [], []
     for st in steps:
         mapped, used = [], set()
+        for i, tr in enumerate(tracks):
+            tr["age"] = tr.get("age", 0) + 1
         for f in st["faces"]:
             box = f["box"]
             cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
-            fid, best = -1, 0.15 * width
+            fid, best = -1, 0.15 * width  # perpindahan cepat > 0.15*width = wajah baru
             for j, tr in enumerate(tracks):
                 if j in used:
                     continue
@@ -263,16 +277,27 @@ def track(steps, width):
                     fid, best = j, d
             if fid == -1:
                 fid = len(tracks)
-                tracks.append({"cx": cx, "cy": cy})
+                tracks.append({"cx": cx, "cy": cy, "age": 0})
             else:
                 used.add(fid)
-                tracks[fid] = {"cx": cx, "cy": cy}
+                tracks[fid] = {"cx": cx, "cy": cy, "age": 0}
             mapped.append((fid, box, f["mar"]))
         out.append({"t": st["t"], "faces": mapped})
+        alive = [i for i, tr in enumerate(tracks) if i in used or tr["age"] <= max_age]
+        if len(alive) != len(tracks):
+            remap = {old: new for new, old in enumerate(alive)}
+            tracks = [tracks[i] for i in alive]
+            for o in out:
+                o["faces"] = [(remap[fid], b, m) for fid, b, m in o["faces"] if fid in remap]
     return out
 
 
 def speaker_centers(steps, audio, step_s, width):
+    """Target cx per langkah berdasarkan pembicara aktif.
+
+    Satu wajah pun harus punya bukti bicara (variasi mulut + sinkron dengan suara);
+    pendengar diam, voice-over, atau potret statis -> [] supaya plan_clip fallback Fase 1.
+    """
     tracked = track(steps, width)
     n = len(tracked)
     ids = sorted({fid for s in tracked for fid, _, _ in s["faces"]})
@@ -280,17 +305,6 @@ def speaker_centers(steps, audio, step_s, width):
         return []
     out = []
     dummy = {"score_arr": np.ones(1), "grid_w": 1, "win": 1}
-    if len(ids) == 1:
-        for s in tracked:
-            if not s["faces"]:
-                if out:
-                    out.append({**out[-1], "t": s["t"]})
-                continue
-            _, box, _ = s["faces"][0]
-            out.append({"t": s["t"], "cx": int(box[0] + box[2] / 2),
-                        "cy": int(box[1] + box[3] / 2 - box[3] * HEADROOM_FACTOR),
-                        "speaker": 0, "score": 1.0, **dummy})
-        return out
 
     mar_series = {fid: [None] * n for fid in ids}
     for i, s in enumerate(tracked):
@@ -307,6 +321,7 @@ def speaker_centers(steps, audio, step_s, width):
         motion[fid] = m
 
     voiced = [True] * n
+    has_audio = bool(audio)
     if audio:
         pos = [r for r in audio if r > 0]
         if pos:
@@ -314,6 +329,45 @@ def speaker_centers(steps, audio, step_s, width):
             voiced = [i < len(audio) and audio[i] >= thr for i in range(n)]
     act_win = max(2, round(LIP_ACTIVITY_WINDOW_S / step_s))
     sync_win = max(3, round(AV_SYNC_WINDOW_S / step_s))
+
+    def evidence(fid, i):
+        lo = max(0, i - act_win + 1)
+        vals = [v for v in mar_series[fid][lo:i + 1] if v is not None]
+        activity = float(np.std(vals)) if len(vals) >= 2 else 0.0
+        slo = max(0, i - sync_win + 1)
+        coherence = (_pearson(motion[fid][slo:i + 1], audio[slo:i + 1])
+                     if has_audio and i + 1 - slo >= 3 else (0.0 if has_audio else 0.0))
+        return activity, coherence
+
+    if len(ids) == 1:
+        # Satu wajah bukan otomatis pembicara: butuh mulut bergerak dan — kalau ada
+        # audio — cocok dengan suara. Tanpa bukti cukup -> [] (fallback Fase 1).
+        if not has_audio:
+            return []
+        scores = []
+        for i, s in enumerate(tracked):
+            if not s["faces"]:
+                continue
+            activity, coherence = evidence(ids[0], i)
+            scores.append(activity * coherence)
+        moving = [i for i, s in enumerate(tracked)
+                  if s["faces"] and evidence(ids[0], i)[0] >= LIP_ACTIVITY_MIN
+                  and evidence(ids[0], i)[1] >= COHERENCE_MIN]
+        if len(scores) < 3 or len(moving) < max(2, len(scores) // 4):
+            return []
+        if float(np.median(scores)) < LIP_ACTIVITY_MIN * COHERENCE_MIN:
+            return []
+        for i, s in enumerate(tracked):
+            if not s["faces"]:
+                if out:
+                    out.append({**out[-1], "t": s["t"]})
+                continue
+            _, box, _ = s["faces"][0]
+            out.append({"t": s["t"], "cx": int(box[0] + box[2] / 2),
+                        "cy": int(box[1] + box[3] / 2 - box[3] * HEADROOM_FACTOR),
+                        "speaker": 0, "score": 1.0, **dummy})
+        return out
+
     active = None
     for i, s in enumerate(tracked):
         faces = {fid: b for fid, b, _ in s["faces"]}
@@ -321,16 +375,11 @@ def speaker_centers(steps, audio, step_s, width):
             if out:
                 out.append({**out[-1], "t": s["t"]})
             continue
-        lo = max(0, i - act_win + 1)
-        activity = {}
-        for fid in faces:
-            vals = [v for v in mar_series[fid][lo:i + 1] if v is not None]
-            activity[fid] = float(np.std(vals)) if len(vals) >= 2 else 0.0
-        slo = max(0, i - sync_win + 1)
-        coherence = {fid: (_pearson(motion[fid][slo:i + 1], audio[slo:i + 1])
-                           if audio and i + 1 - slo >= 3 else 1.0) for fid in faces}
+        ev = {fid: evidence(fid, i) for fid in faces}
+        activity = {fid: ev[fid][0] for fid in faces}
+        coherence = {fid: ev[fid][1] for fid in faces}
         eligible = [fid for fid in faces if activity[fid] >= LIP_ACTIVITY_MIN
-                    and (not audio or coherence[fid] >= COHERENCE_MIN)]
+                    and (not has_audio or coherence[fid] >= COHERENCE_MIN)]
         score = {fid: activity[fid] * coherence[fid] for fid in faces}
         if active is None or active not in faces:
             active = (max(eligible, key=lambda f: score[f]) if eligible
