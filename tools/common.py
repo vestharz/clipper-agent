@@ -20,6 +20,35 @@ KEYS = ("in", "out", "title", "comment", "credit", "crop", "lang", "translate", 
         "cap_margin", "highlight")
 
 
+CLIP_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def validate_clip_id(clip_id):
+    """ID clip hanya boleh [A-Za-z0-9_-]; dipakai sebagai bagian path file."""
+    if not isinstance(clip_id, str) or not CLIP_ID_RE.fullmatch(clip_id):
+        raise ValueError(f"clip_id tidak aman: {clip_id!r} (hanya A-Z, a-z, 0-9, _ dan -)")
+    return clip_id
+
+
+def safe_path(base, *parts):
+    """Path di bawah `base`; tolak hasil resolve() yang keluar dari base (path traversal)."""
+    base = Path(base).resolve()
+    target = base.joinpath(*parts).resolve()
+    if not target.is_relative_to(base):
+        raise ValueError(f"path di luar project: {target}")
+    return target
+
+
+def parse_fps(value):
+    """'30000/1001' | '25' | None -> float; nilai rusak/penyebut 0 -> 0.0."""
+    try:
+        num, _, den = str(value or "").partition("/")
+        den_f = float(den) if den else 1.0
+        return float(num) / den_f if den_f else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def parse_time(value):
     """'72.4' | '1:12.4' | '00:01:12.400' -> detik (float)."""
     parts = value.strip().split(":")
@@ -50,7 +79,9 @@ def parse_selection(path):
             continue
         line = raw.strip()
         if line.startswith("## "):
-            current = line[3:].strip()
+            current = validate_clip_id(line[3:].strip())
+            if current in clips:
+                raise ValueError(f"blok '## {current}' duplikat di {path}")
             clips[current] = {}
             continue
         if current and not line.startswith("#") and ":" in line:
@@ -69,7 +100,9 @@ def parse_selection(path):
             c["start"], c["end"] = parse_time(c["in"]), parse_time(c["out"])
         except ValueError as exc:
             raise ValueError(f"{cid}: waktu in/out tidak valid: {c['in']} - {c['out']}") from exc
-        if not (0 <= c["start"] < c["end"] < math.inf):
+        if not (math.isfinite(c["start"]) and math.isfinite(c["end"])):
+            raise ValueError(f"{cid}: waktu in/out harus angka berhingga")
+        if not (0 <= c["start"] < c["end"]):
             raise ValueError(f"{cid}: waktu harus berhingga, in >= 0, dan out harus setelah in")
         c.setdefault("crop", "center")
         c.setdefault("lang", "auto")
@@ -79,6 +112,13 @@ def parse_selection(path):
         c.setdefault("comment", "")
         c.setdefault("credit", "")
         c.setdefault("highlight", "word")
+        show = str(c.get("show_comment", "no")).strip().lower()
+        if show in ("yes", "true", "ya", "y", "1", "on"):
+            c["show_comment"] = "yes"
+        elif show in ("", "no", "false", "tidak", "n", "0", "off"):
+            c["show_comment"] = "no"
+        else:
+            raise ValueError(f"{cid}: show_comment harus yes/no (diterima: yes/true/ya/y/1/on atau no/false/tidak/n/0/off)")
         c.setdefault("cap_margin", "560")
         if c["crop"] not in ("center", "left", "right", "fit", "auto", "autoframe"):
             try:
@@ -111,6 +151,7 @@ def ass_time(seconds):
 
 def ass_text(text):
     """Brace adalah override ASS; kurung kurawal diganti agar caption aman."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     return text.replace("\\", "\\\\").replace("{", "(").replace("}", ")").replace("\n", "\\N")
 
 
@@ -144,16 +185,34 @@ def build_cues(words, start, end, lang="en", min_words=3, max_words=6, max_chars
     compact = lang == "zh"
     if compact:
         min_words, max_words, max_chars = 4, 14, 20
+    sep = "" if compact else " "
     rows = []
+    if lang == "ja":
+        rows = [{"word": (w.get("word") or "").strip(), "start": max(w["start"], start),
+                 "end": min(w["end"], end)} for w in words
+                if w.get("start") is not None and w.get("end") is not None
+                and (w.get("word") or "").strip() and min(w["end"], end) > max(w["start"], start)]
+        return ja_cues(rows, start, max_gap, max_dur)
+    # Token tanpa timestamp (angka/simbol dari WhisperX) menempel ke kata berwaktu
+    # terdekat agar tidak hilang dari caption; waktunya ikut host, tanpa timing karangan.
+    pending = []
     for w in words:
+        text = (w.get("word") or "").strip()
         if w.get("start") is None or w.get("end") is None:
+            if text:
+                pending.append(text)
             continue
         ws, we = max(w["start"], start), min(w["end"], end)
-        text = (w.get("word") or "").strip()
         if text and we > ws:
-            rows.append({"word": text, "start": ws, "end": we})
-    if lang == "ja":
-        return ja_cues(rows, start, max_gap, max_dur)
+            glued = pending
+            rows.append({"word": sep.join(pending + [text]) if glued else text,
+                         "start": ws, "end": we, "glued": glued})
+            pending = []
+        elif pending:
+            pending = []  # host terdekat di luar rentang klip: ikut dibuang
+    if pending and rows:
+        rows[-1]["word"] = sep.join([rows[-1]["word"]] + pending)
+        rows[-1]["glued"] = rows[-1].get("glued", []) + pending
 
     # 1) pecah di akhir kalimat atau jeda panjang
     chunks, cur = [], []
@@ -222,6 +281,7 @@ def build_cues(words, start, end, lang="en", min_words=3, max_words=6, max_chars
         cues.append({"start": round(g[0]["start"] - start, 3),
                      "end": round(cue_end - start, 3),
                      "text": text,
+                     "glued": [t for x in g for t in x.get("glued", [])],
                      "words": relative_words(g, start)})
     return cues
 
@@ -231,7 +291,11 @@ def ja_cues(rows, start, max_gap, max_dur):
     if not rows:
         return []
     from itertools import accumulate
-    import budoux
+    try:
+        import budoux
+    except ImportError as exc:
+        raise RuntimeError("caption Jepang butuh paket budoux (ada di requirements-test.txt; "
+                           "pasang di .venv untuk caption JA)") from exc
 
     text = "".join(r["word"] for r in rows)
     phrases = budoux.load_default_japanese_parser().parse(text)
@@ -288,8 +352,11 @@ def crop_box(width, height, spec):
         cw, ch = width, 2 * round((width * 16 / 9) / 2)
     x = min(max(round(center - cw / 2), 0), width - cw)
     y = (height - ch) // 2
-    for name, val in (("cw", cw), ("ch", ch), ("x", x), ("y", y)):
-        assert val >= 0, f"crop {name} negatif: {val}"
+    if cw <= 0 or ch <= 0 or width <= 0 or height <= 0:
+        raise ValueError(f"dimensi crop tidak valid: cw={cw} ch={ch} width={width} height={height}")
+    for name, val in (("x", x), ("y", y)):
+        if val < 0:
+            raise ValueError(f"crop {name} negatif: {val}")
     return cw, ch, x, y
 
 
@@ -312,6 +379,8 @@ def letterbox_margins(width=1920, height=1080):
     blok dua baris tidak berakhir di atas 78% layar — sumber sudah
     mendekati 9:16) — layout crop penuh dipakai apa adanya.
     """
+    if not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
+        raise ValueError(f"dimensi sumber harus integer positif: {width!r}x{height!r}")
     canvas_w, canvas_h = 1080, 1920
     scale = min(canvas_w / width, canvas_h / height)
     disp_h = 2 * round(height * scale / 2)  # ffmpeg: force_divisible_by=2
@@ -378,7 +447,8 @@ def ass_file(cues, title="", comment="", show_comment=False, title_seconds=3.5,
         use_k = highlight == "word" and c.get("words") and c.get("source_text", c["text"]) == c["text"]
         body = karaoke_text(c) if use_k else WHITE + ass_text(c["text"])
         events.append(f"Dialogue: 0,{ass_time(c['start'])},{ass_time(c['end'])},Cap,,0,0,0,,{body}")
-    assert events, "tidak ada cue maupun judul untuk ditulis"
+    if not events:
+        raise ValueError("tidak ada cue maupun judul untuk ditulis")
     return "\n".join(head + events) + "\n"
 
 
