@@ -21,3 +21,5 @@
 
 ## Outputs
 `source/`, `transcript/`, dan `project-brief.md` yang sudah diisi.
+
+Sisa unduhan yang belum lengkap (tanpa `video.mp4`/`meta.json`) ditolak dengan pesan; `--retry` hanya mengosongkan `source/downloads/` tanpa menyentuh `video.mp4`/`meta.json`. Batas sumber bisa diatur: `--timeout`, `--max-size-mb`, `--max-duration`.

@@ -66,7 +66,7 @@ Remove-Item Env:HERMES_HOME
 $py = '.venv\Scripts\python.exe'
 .\new-project.ps1 -Name contoh-job
 # (opsional) discovery: cari video metadata-only, user pilih, beri link ke fetch
-& $py tools\fetch_video.py projects\contoh-job "https://..."
+& $py tools\fetch_video.py projects\contoh-job "https://..."   # --retry/--timeout/--max-size-mb/--max-duration
 $env:HF_HUB_DISABLE_SYMLINKS = '1'
 & $py tools\transcribe.py projects\contoh-job
 # Agent mengisi candidates.md; user memilih/mengisi selection.md
@@ -74,9 +74,11 @@ $env:HF_HUB_DISABLE_SYMLINKS = '1'
 # tunggu user setuju, baru:
 & $py tools\approve_cues.py projects\contoh-job clip01 --i-reviewed
 & $py tools\render_clip.py projects\contoh-job clip01 --encoder nvenc
+# opsional, sekali saja: pasang model face tracking MediaPipe (eksplisit; render tidak mengunduh model)
+& $py tools\install_faces.py
 ```
 
-Video H.264/yuv420p + AAC tanpa rotasi cukup disalin ke kontainer MP4 (`copy`); format lain dinormalisasi dengan `transcode`. `fetch_video.py` meminta format H.264/AAC lebih dulu (`-S res:1080,vcodec:h264,acodec:aac`): unduhan MP4 sedikit lebih besar daripada VP9/AV1 webm, tetapi normalisasi jadi remux instan alih-alih transcode ±13 menit untuk video 42 menit. Render hanya masuk `output/` setelah FFmpeg bisa mendekode hasilnya penuh dan ffprobe mengonfirmasi resolusi, audio, dan durasi. Jika tidak ada font fallback untuk karakter caption, perbaiki font lalu render ulang.
+Video H.264/yuv420p + AAC tanpa rotasi cukup disalin ke kontainer MP4 (`copy`); format lain dinormalisasi dengan `transcode`. `fetch_video.py` meminta format H.264/AAC lebih dulu (`-S res:1080,vcodec:h264,acodec:aac`): unduhan MP4 sedikit lebih besar daripada VP9/AV1 webm, tetapi normalisasi jadi remux instan alih-alih transcode ±13 menit untuk video 42 menit. Render hanya masuk `output/` setelah FFmpeg bisa mendekode hasilnya penuh dan ffprobe mengonfirmasi resolusi, audio, dan durasi. Output tidak pernah menimpa file lama: setelah `<clip>_9x16.mp4` dipakai, render berikutnya menjadi `<clip>_9x16_v2.mp4` (`_v3`, …); `--overwrite` mengganti file lama secara eksplisit. Jika tidak ada font fallback untuk karakter caption, perbaiki font lalu render ulang.
 
 ## Tes (tanpa model atau GPU)
 ```powershell

@@ -14,4 +14,4 @@
 4. Kirim file ke user dengan `MEDIA:<path absolut>`. Jelaskan bahwa yang dicek adalah frame dan metadata, bukan playback penuh.
 
 ## Revisi
-Ubah `selection.md` (crop, judul, in/out), lalu jalankan ulang `build_subs.py` dan `render_clip.py`. Render ulang menimpa file `output/<clip>_9x16.mp4` lama; salin dulu kalau versi lama ingin disimpan.
+Ubah `selection.md` (crop, judul, in/out), lalu jalankan ulang `build_subs.py` dan `render_clip.py`. Render ulang TIDAK menimpa file lama: output berikutnya bernama `output/<clip>_9x16_v2.mp4`, `_v3`, …; `--overwrite` hanya dipakai bila user meminta mengganti file lama.
