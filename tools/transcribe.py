@@ -44,6 +44,21 @@ def _norm_range(start, end):
     return [round(a, 3), round(b, 3)]
 
 
+AUDIO_RATE = 16000
+
+
+def slice_audio(audio, start, end, sampled_rate=AUDIO_RATE):
+    """Potong audio [start, end] detik; tolak start lewat durasi audio atau irisan kosong."""
+    duration = len(audio) / float(sampled_rate)
+    if start >= duration:
+        raise ValueError(f"start {start:.3f}s melewati durasi audio {duration:.3f}s")
+    lo, hi = int(start * sampled_rate), int(end * sampled_rate)
+    chunk = audio[lo:hi]
+    if len(chunk) == 0:
+        raise ValueError(f"irisan audio {start:.3f}-{end:.3f}s kosong (durasi {duration:.3f}s)")
+    return chunk
+
+
 def _validate_options(batch_size, beam_size):
     if not isinstance(batch_size, int) or batch_size < 1:
         raise ValueError(f"batch_size harus bilangan bulat >= 1 (sekarang {batch_size!r})")
@@ -109,7 +124,10 @@ def transcribe(project, model="large-v3", compute="int8", language=None,
     if start is not None or end is not None:
         rng = _norm_range(start, end)
         offset = rng[0]
-        audio = audio[int(rng[0] * 16000):int(rng[1] * 16000)]
+        try:
+            audio = slice_audio(audio, rng[0], rng[1])
+        except ValueError as exc:
+            sys.exit(f"Jendela --start/--end tidak valid: {exc}")
     seconds["audio"] = round(time.perf_counter() - clock, 2)
 
     clock = time.perf_counter()

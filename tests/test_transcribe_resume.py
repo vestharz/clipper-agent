@@ -88,3 +88,29 @@ def test_failed_alignment_keeps_asr_raw_and_names_language(project_with_video, m
     assert "fr" in message and "asr_raw.json" in message and "--language" in message
     assert (project / "transcript" / "words.json").read_bytes() == before
     assert "fr" in capsys.readouterr().err
+
+
+def test_audio_window_rejects_start_past_the_end():
+    with pytest.raises(ValueError, match="durasi audio"):
+        transcribe.slice_audio([0.0] * 16000, 5.0, 6.0)
+
+
+def test_audio_window_rejects_an_empty_slice():
+    with pytest.raises(ValueError, match="kosong"):
+        transcribe.slice_audio([0.0] * 32000, 1.0, 1.0 + 1e-9)
+
+
+def test_audio_window_returns_the_requested_slice():
+    audio = list(range(160))
+    assert transcribe.slice_audio(audio, 0.0, 0.005) == audio[0:80]
+    assert transcribe.slice_audio(audio, 0.005, 0.010) == audio[80:160]
+
+
+def test_transcribe_surfaces_a_clear_window_error(project_with_video, monkeypatch):
+    project = project_with_video
+    monkeypatch.setitem(sys.modules, "torch",
+                        types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: False)))
+    monkeypatch.setitem(sys.modules, "whisperx", _fake_whisperx())
+
+    with pytest.raises(SystemExit, match="durasi audio"):
+        transcribe.transcribe(project, start=10.0, end=12.0)
