@@ -126,3 +126,101 @@ def test_subtitles_filter_accepts_escaped_path(tmp_path, folder_name):
 
     assert done.returncode == 0, done.stderr
     assert out.stat().st_size > 0
+
+
+def test_next_output_path_versions_instead_of_overwriting(tmp_path):
+    out = tmp_path / "output"
+    out.mkdir()
+
+    assert render_clip.next_output_path(out, "clip01") == out / "clip01_9x16.mp4"
+    (out / "clip01_9x16.mp4").write_bytes(b"lama")
+    assert render_clip.next_output_path(out, "clip01") == out / "clip01_9x16_v2.mp4"
+    (out / "clip01_9x16_v2.mp4").write_bytes(b"lama")
+    assert render_clip.next_output_path(out, "clip01") == out / "clip01_9x16_v3.mp4"
+
+
+@needs_libass
+def test_second_render_keeps_the_first_output_and_versions_the_new_one(video_project):
+    build(video_project, "clip01")
+    approve(video_project)
+    first = render_clip.render(video_project, "clip01", "x264")
+    original = first.read_bytes()
+
+    second = render_clip.render(video_project, "clip01", "x264")
+
+    assert first.name == "clip01_9x16.mp4" and second.name == "clip01_9x16_v2.mp4"
+    assert first.read_bytes() == original
+    assert second.exists() and second.stat().st_size > 0
+
+
+@needs_libass
+def test_overwrite_flag_replaces_the_existing_output(video_project):
+    build(video_project, "clip01")
+    approve(video_project)
+    first = render_clip.render(video_project, "clip01", "x264")
+    first.write_bytes(b"tanda lama")
+
+    out = render_clip.render(video_project, "clip01", "x264", overwrite=True)
+
+    assert out == first and out.read_bytes() != b"tanda lama" and out.stat().st_size > 0
+    assert not (video_project / "output" / "clip01_9x16_v2.mp4").exists()
+
+
+def test_temp_name_is_unique_per_render(project, monkeypatch):
+    build(project, "clip01")
+    approve(project)
+    names = []
+    real = render_clip.temp_path
+
+    def spy(out):
+        path = real(out)
+        names.append(path)
+        return path
+
+    class Done:
+        returncode = 1
+        stdout = ""
+        stderr = "boom"
+
+    monkeypatch.setattr(render_clip, "temp_path", spy)
+    monkeypatch.setattr(render_clip.subprocess, "run", lambda *a, **k: Done())
+    for _ in range(2):
+        with pytest.raises(SystemExit):
+            render_clip.render(project, "clip01", "x264")
+    assert len(set(names)) == 2 and all(n.name.startswith(".clip01_9x16") for n in names), names
+
+
+def test_locked_destination_keeps_the_part_file_and_reports_it(project, monkeypatch):
+    """Windows: file tujuan sedang dibuka player -> .part jangan dihapus, tapi dilaporkan."""
+    build(project, "clip01")
+    approve(project)
+    out = project / "output" / "clip01_9x16.mp4"
+    out.parent.mkdir(exist_ok=True)
+    out.write_bytes(b"output lama")
+    monkeypatch.setattr(render_clip, "verify", lambda *a, **k: None)
+
+    class Done:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, *a, **k):
+        Path(cmd[-1]).write_bytes(b"hasil baru")
+        return Done()
+
+    monkeypatch.setattr(render_clip.subprocess, "run", fake_run)
+    real_replace = Path.replace
+
+    def locked(self, target):
+        if Path(target) == out or Path(target).name == out.name:
+            raise PermissionError("file sedang dibuka")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", locked)
+    with pytest.raises(SystemExit) as failed:
+        render_clip.render(project, "clip01", "x264", overwrite=True)
+
+    assert ".part" in str(failed.value)
+    assert out.read_bytes() == b"output lama"
+    parts = list((project / "output").glob("*.part.mp4"))
+    assert parts and parts[0].exists(), parts

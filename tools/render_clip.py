@@ -1,9 +1,11 @@
 """Potong, crop/letterbox 9:16, lalu burn caption .ass -> output/<clip>_9x16.mp4."""
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 from approve_cues import fingerprint
@@ -103,7 +105,22 @@ def verify(path: Path, expected_duration: float) -> None:
         sys.exit(f"Gagal verifikasi decode MP4: {decoded.stderr.strip()}")
 
 
-def render(project: Path, clip_id: str, encoder: str) -> Path:
+def next_output_path(out_dir: Path, clip_id: str) -> Path:
+    """Nama output bebas: <clip>_9x16.mp4, lalu _v2, _v3, ... (jangan menimpa klip lama)."""
+    candidate = out_dir / f"{clip_id}_9x16.mp4"
+    n = 2
+    while candidate.exists():
+        candidate = out_dir / f"{clip_id}_9x16_v{n}.mp4"
+        n += 1
+    return candidate
+
+
+def temp_path(out: Path) -> Path:
+    """Nama sementara unik per render (folder sama dengan tujuan, aman untuk render paralel)."""
+    return out.parent / f".{out.stem}.{os.getpid()}-{uuid.uuid4().hex[:8]}.part.mp4"
+
+
+def render(project: Path, clip_id: str, encoder: str, overwrite: bool = False) -> Path:
     validate_clip_id(clip_id)
     project = project.resolve()
     clips = parse_selection(project / "selection.md")
@@ -149,9 +166,12 @@ def render(project: Path, clip_id: str, encoder: str) -> Path:
         base_filter = f"crop={cw}:{ch}:{x}:{y},scale=1080:1920:flags=lanczos,setsar=1,"
         vf = base_filter + f"subtitles={esc_filter_path(ass)}"
         fc = None
+    out_dir = safe_path(project, "output")
+    out_dir.mkdir(exist_ok=True)
     out = safe_path(project, "output", f"{clip_id}_9x16.mp4")
-    out.parent.mkdir(exist_ok=True)
-    tmp = out.with_suffix(".part.mp4")
+    if not overwrite:
+        out = next_output_path(out_dir, clip_id)
+    tmp = temp_path(out)
     venc = (["-c:v", "h264_nvenc", "-preset", "p5", "-cq", "21"] if encoder == "nvenc"
             else ["-c:v", "libx264", "-preset", "medium", "-crf", "20"])
     # -ss sebelum -i = seek akurat (ffmpeg modern decode sejak keyframe), timestamp output mulai 0
@@ -164,6 +184,7 @@ def render(project: Path, clip_id: str, encoder: str) -> Path:
         cmd = [*cmd, "-vf", vf]
     cmd = [*cmd, *venc, "-pix_fmt", "yuv420p",
            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(tmp)]
+    kept = False
     try:
         done = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if done.returncode:
@@ -174,9 +195,15 @@ def render(project: Path, clip_id: str, encoder: str) -> Path:
         if missing:
             sys.exit(f"Render dihentikan: glyph tidak tersedia. Cek font caption.\n{missing[0]}")
         verify(tmp, duration)
-        tmp.replace(out)
+        try:
+            tmp.replace(out)
+        except (PermissionError, OSError) as exc:
+            # Windows: file tujuan sedang dibuka player. Jangan buang hasil render.
+            kept = True
+            sys.exit(f"Gagal memindahkan hasil ke {out}: {exc}. Hasil render disimpan di {tmp}")
     finally:
-        tmp.unlink(missing_ok=True)
+        if not kept:
+            tmp.unlink(missing_ok=True)
     print(f"{out.relative_to(project)}  {shape}  {duration:.2f}s")
     return out
 
@@ -186,8 +213,10 @@ if __name__ == "__main__":
     ap.add_argument("project", type=Path)
     ap.add_argument("clips", nargs="*")
     ap.add_argument("--encoder", choices=["nvenc", "x264"], default="x264")
+    ap.add_argument("--overwrite", action="store_true",
+                    help="ganti output <clip>_9x16.mp4 yang sudah ada (default: versi baru _v2, _v3, ...)")
     a = ap.parse_args()
     project = a.project.resolve()
     for cid in ([validate_clip_id(c) for c in a.clips]
                 or list(parse_selection(project / "selection.md"))):
-        render(project, cid, a.encoder)
+        render(project, cid, a.encoder, overwrite=a.overwrite)
