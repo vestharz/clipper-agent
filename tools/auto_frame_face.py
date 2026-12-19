@@ -34,17 +34,79 @@ DET_URL = ("https://storage.googleapis.com/mediapipe-models/face_detector/"
 LANDMARKER_URL = ("https://storage.googleapis.com/mediapipe-models/face_landmarker/"
                   "face_landmarker/float16/1/face_landmarker.task")
 MODELS_DIR = ROOT / "cache" / "autoframe"
+# Pin TOFU (trust-on-first-use): SHA-256 + ukuran byte dihitung dari URL resmi Google
+# Storage (bukan checksum yang diterbitkan vendor). Perlu review maintainer sebelum
+# dianggap jaminan kriptografis; lihat references/known-limitations.md.
+FACE_MODELS = {
+    "blaze_face_short_range.tflite": (DET_URL, "b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f", 229746),
+    "face_landmarker.task": (LANDMARKER_URL, "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff", 3758596),
+}
+DOWNLOAD_TIMEOUT_S = 60
 
 
-def _ensure(url, name):
-    p = MODELS_DIR / name
-    p.parent.mkdir(parents=True, exist_ok=True)
-    if not p.exists():
-        import urllib.request
-        tmp = p.with_suffix(p.suffix + ".part")
-        urllib.request.urlretrieve(url, str(tmp))
-        tmp.replace(p)
-    return p
+def _sha256(path):
+    import hashlib
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _download(url, dest, timeout):
+    """Unduh url ke dest (file .part milik pemanggil); return jumlah byte."""
+    import urllib.request
+    total = 0
+    with urllib.request.urlopen(url, timeout=timeout) as response, open(dest, "wb") as handle:
+        while True:
+            block = response.read(1 << 20)
+            if not block:
+                break
+            handle.write(block)
+            total += len(block)
+    return total
+
+
+def install_model(url, name, sha256=None, timeout=DOWNLOAD_TIMEOUT_S):
+    """Unduh satu model ke cache/autoframe: timeout, .part, verifikasi ukuran+SHA-256, replace atomik."""
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    target = MODELS_DIR / name
+    tmp = target.with_name(target.name + ".part")
+    try:
+        try:
+            got = _download(url, tmp, timeout)
+        except Exception as exc:  # jaringan/timeout/HTTP error
+            raise RuntimeError(f"gagal mengunduh {name} dari {url}: {exc}") from exc
+        if not tmp.exists() or got != tmp.stat().st_size or got == 0:
+            raise RuntimeError(f"unduhan {name} tidak utuh ({got} byte)")
+        if sha256 and _sha256(tmp) != sha256:
+            raise RuntimeError(f"checksum {name} tidak cocok (diharapkan {sha256})")
+        tmp.replace(target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return target
+
+
+def model_path(name):
+    """Path model yang sudah terpasang & terverifikasi; TIDAK pernah mengunduh."""
+    url, sha, _size = FACE_MODELS[name]
+    path = MODELS_DIR / name
+    if not path.exists():
+        raise RuntimeError(f"model {name} belum ada di {MODELS_DIR}; jalankan tools/install_faces.py")
+    if _sha256(path) != sha:
+        raise RuntimeError(f"checksum {name} di {MODELS_DIR} tidak cocok; hapus lalu jalankan tools/install_faces.py")
+    return path
+
+
+def install_faces(timeout=DOWNLOAD_TIMEOUT_S):
+    """Unduh semua model face tracking dengan verifikasi; return baris laporan."""
+    lines = []
+    for name, (url, sha, size) in FACE_MODELS.items():
+        lines.append(f"{name}: {url} -> {MODELS_DIR / name} (~{size} byte)")
+        install_model(url, name, sha, timeout)
+        lines.append(f"OK {name} (sha256 {sha[:12]}...)")
+    return lines
 
 
 def _iou(a, b):
@@ -93,11 +155,11 @@ def _load_models():
     from mediapipe.tasks.python import vision
     det = vision.FaceDetector.create_from_options(vision.FaceDetectorOptions(
         base_options=python.BaseOptions(model_asset_path=str(
-            _ensure(DET_URL, "blaze_face_short_range.tflite"))),
+            model_path("blaze_face_short_range.tflite"))),
         running_mode=vision.RunningMode.IMAGE, min_detection_confidence=DET_CONF))
     lm = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
         base_options=python.BaseOptions(model_asset_path=str(
-            _ensure(LANDMARKER_URL, "face_landmarker.task"))),
+            model_path("face_landmarker.task"))),
         running_mode=vision.RunningMode.IMAGE, num_faces=1))
     return cv2, mp, det, lm
 
