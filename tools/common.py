@@ -17,7 +17,7 @@ def cache_dirs():
 cache_dirs()
 
 KEYS = ("in", "out", "title", "comment", "credit", "crop", "lang", "translate", "show_comment",
-        "cap_margin", "highlight",
+        "cap_margin", "highlight", "font", "font_size",
         "cam", "game", "game2", "game2_in", "label", "label2")
 
 
@@ -170,6 +170,16 @@ def parse_selection(path):
         if not 0 <= margin <= 900:
             raise ValueError(f"{cid}: cap_margin harus angka piksel (0-900)")
         c["cap_margin"] = margin
+        if c.get("font") and not re.fullmatch(r"[\w \-]{1,64}", c["font"]):
+            raise ValueError(f"{cid}: font harus 1-64 huruf/angka/spasi/'-'/\"_\" (tanpa koma/titik dua)") from None
+        if c.get("font_size"):
+            try:
+                size = int(c["font_size"])
+            except ValueError:
+                raise ValueError(f"{cid}: font_size harus angka (1-300)") from None
+            if not 1 <= size <= 300:
+                raise ValueError(f"{cid}: font_size harus angka (1-300)")
+            c["font_size"] = size
     return clips
 
 
@@ -507,7 +517,8 @@ def letterbox_margins(width=1920, height=1080):
 
 def ass_file(cues, title="", comment="", show_comment=False, title_seconds=3.5,
              crop="center", source_width=None, source_height=None, credit="",
-             cap_margin=560, highlight="word", title_margin=240, title_end=None, labels=()):
+             cap_margin=560, highlight="word", title_margin=240, title_end=None, labels=(),
+             font="Arial", font_size=78):
     # Default (crop penuh): Cap MarginV 560 menaruh teks di ~65-70% tinggi
     # frame 1920; Note/kredit di atasnya (800) agar tidak menutup muka.
     # Letterbox (`fit`): caption Alignment=8 dengan MarginV = tepi bawah
@@ -533,17 +544,17 @@ def ass_file(cues, title="", comment="", show_comment=False, title_seconds=3.5,
         "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
         # kuning = &HBBGGRR. MarginV caption default 560; letterbox: lihat letterbox_margins.
         # Primary = kuning (aktif saat \\k), Secondary = putih (sebelum diucapkan); tanpa \\k teks tetap putih.
-        f"Style: Cap,Arial,78,&H0000E5FF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,1,0,1,7,3,{cap_align},60,60,{cap_margin},1",
+        f"Style: Cap,{font},{font_size},&H0000E5FF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,1,0,1,7,3,{cap_align},60,60,{cap_margin},1",
         # Judul selalu 12,5% dari atas; komentar/kredit di atas caption (crop) atau di pita atas (letterbox).
-        f"Style: Title,Arial,66,&H0000E5FF,&H0000E5FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,3,6,0,8,55,55,{title_margin},1",
-        f"Style: Note,Arial,40,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,3,5,0,{note_align},55,55,{note_margin},1",
+        f"Style: Title,{font},66,&H0000E5FF,&H0000E5FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,3,6,0,8,55,55,{title_margin},1",
+        f"Style: Note,{font},40,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,3,5,0,{note_align},55,55,{note_margin},1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
     if labels:
         head.insert(head.index("[Events]") - 1,
-                    "Style: Label,Arial,40,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,"
+                    f"Style: Label,{font},40,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,"
                     "-1,0,0,0,100,100,0,0,3,8,0,7,34,34,0,1")
     events = []
     persist = title_seconds if title_end is None else title_end

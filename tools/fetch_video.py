@@ -209,6 +209,10 @@ def main():
             sys.exit("Video tidak punya gambar, durasi valid, atau audio; file MP4 tidak dipertahankan.")
         if duration > a.max_duration:
             sys.exit(f"Sumber ditolak: durasi {duration:.0f}s melewati batas {a.max_duration:.0f}s")
+        # --max-filesize hanya membatasi tiap format; hasil merge bisa lebih besar.
+        size = tmp.stat().st_size
+        if size > max_filesize:
+            sys.exit(f"Sumber ditolak: ukuran {size / 1024 ** 2:.0f} MiB melewati batas {max_filesize / 1024 ** 2:.0f} MiB")
         tmp.replace(video)
     except BaseException:
         tmp.unlink(missing_ok=True)

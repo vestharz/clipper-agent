@@ -47,6 +47,34 @@ def test_unknown_translate_names_allowed_values(tmp_path):
         parse_selection(write(tmp_path, CORE + "translate: jp\n"))
 
 
+def test_font_and_font_size_are_parsed(tmp_path):
+    clip = parse_selection(write(tmp_path, CORE + "font: Noto Sans JP\nfont_size: 96\n"))["clip01"]
+    assert clip["font"] == "Noto Sans JP"
+    assert clip["font_size"] == 96
+
+
+@pytest.mark.parametrize("bad", ["Arial, Bold", "Arial:1", "Arial{}", "x" * 65])
+def test_font_rejects_unsafe_style_injection(tmp_path, bad):
+    """Nilai font masuk ke baris Style: ASS, jadi koma/titik dua akan menambah field."""
+    with pytest.raises(ValueError, match="font"):
+        parse_selection(write(tmp_path, CORE + f"font: {bad}\n"))
+
+
+@pytest.mark.parametrize("bad", ["besar", "0", "-5", "9999"])
+def test_font_size_rejects_non_numeric_or_out_of_range(tmp_path, bad):
+    with pytest.raises(ValueError, match="font_size"):
+        parse_selection(write(tmp_path, CORE + f"font_size: {bad}\n"))
+
+
+def test_garbage_font_size_in_a_built_ass_is_a_clean_error(project):
+    """font_size divalidasi di parse_selection, jadi render_inputs tidak pernah melihat sampah."""
+    from common import parse_selection
+    (project / "selection.md").write_text(
+        "## clip01\nin: 00:00:00.000\nout: 00:00:04.000\nfont_size: besar\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="font_size"):
+        parse_selection(project / "selection.md")
+
+
 def test_missing_out_names_the_clip(tmp_path):
     with pytest.raises(ValueError, match="clip07"):
         parse_selection(write(tmp_path, "## clip07\nin: 00:00:01.000\n"))

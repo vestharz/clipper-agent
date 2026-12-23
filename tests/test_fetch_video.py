@@ -1,4 +1,5 @@
 """fetch_video: stderr penerjemah harus terlihat, dan ingest tidak selalu re-encode."""
+import json
 import subprocess
 
 import pytest
@@ -68,6 +69,33 @@ def test_pick_audio_prefers_the_default_disposition():
     assert fetch_video.pick_audio([loud, mark]) is mark
     assert fetch_video.pick_audio([loud]) is loud
     assert fetch_video.pick_audio([{"codec_type": "video"}]) is None
+
+
+@needs_ffmpeg
+def test_normalize_ignores_attached_cover_art(tmp_path):
+    """Cover art (attached_pic) adalah stream video juga: jangan sampai jadi gambar utama."""
+    src = tmp_path / "cover.mp4"
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                    "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25",
+                    "-f", "lavfi", "-i", "sine=frequency=440",
+                    "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                    "-map", "0:v", "-map", "1:a", str(tmp_path / "base.mp4")], check=True)
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                    "-f", "lavfi", "-i", "color=c=blue:s=320x240:d=1",
+                    "-frames:v", "1", str(tmp_path / "cover.png")], check=True)
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                    "-i", str(tmp_path / "base.mp4"), "-i", str(tmp_path / "cover.png"),
+                    "-map", "0:v", "-map", "0:a", "-map", "1:v",
+                    "-c", "copy", "-c:v:1", "mjpeg",
+                    "-disposition:v:1", "attached_pic", str(src)], check=True)
+    out = tmp_path / "video.mp4"
+
+    fetch_video.normalize(src, out)
+
+    frames = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+                             "-show_entries", "stream=nb_read_frames", "-of", "json", str(out)],
+                            capture_output=True, text=True, check=True).stdout
+    assert int(json.loads(frames)["streams"][0]["nb_read_frames"]) > 1
 
 
 def test_download_prefers_h264_aac_for_a_remux(tmp_path):

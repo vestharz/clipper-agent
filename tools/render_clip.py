@@ -48,7 +48,7 @@ def autoframe_plan(c, meta, video: Path, project: Path, clip_id: str, no_face: b
 
 def autoframe_filter(segs, start, end, width, height, cw, ch, ass: Path) -> str:
     """Filtergraph: tiap segmen di-trim+crop statis di cx-nya, lalu concat + subtitle."""
-    sub = f"subtitles={esc_filter_path(ass)}"
+    sub = sub_filter(ass)
     segs = [s for s in segs if min(end, s["end"]) - max(start, s["start"]) > 0]
     if not segs:
         raise ValueError("autoframe_filter: tidak ada segmen valid setelah clamp")
@@ -165,6 +165,15 @@ def pick_encoder(choice: str) -> str:
     return "nvenc" if probe.returncode == 0 else "x264"
 
 
+def sub_filter(ass: Path) -> str:
+    """Filter subtitles= dengan fontsdir cache/fonts supaya font tambahan ketemu."""
+    fonts = Path(__file__).resolve().parents[1] / "cache" / "fonts"
+    opts = f"subtitles={esc_filter_path(ass)}"
+    if fonts.is_dir() and any(fonts.glob("*.ttf")):
+        opts += f":fontsdir={esc_filter_path(fonts)}"
+    return opts
+
+
 def render(project: Path, clip_id: str, encoder: str, overwrite: bool = False, timeout: float = 0) -> Path:
     validate_clip_id(clip_id)
     project = project.resolve()
@@ -188,13 +197,13 @@ def render(project: Path, clip_id: str, encoder: str, overwrite: bool = False, t
         layout = split_layout(c, meta)
         game2_start = layout["game2_start"]
         shape = f"split(cam {layout['cam_h']}px, {len(layout['panels']) - 1} game)"
-        fc = split_filter(layout) + f";[stack]subtitles={esc_filter_path(ass)}[v]"
+        fc = split_filter(layout) + f";[stack]{sub_filter(ass)}[v]"
         vf = None
     elif c["crop"] == "fit":  # letterbox: gambar utuh, sisa kanvas gelap
         shape = "letterbox"
         base_filter = ("scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,"
                        "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=0x16191f,setsar=1,")
-        vf = base_filter + f"subtitles={esc_filter_path(ass)}"
+        vf = base_filter + sub_filter(ass)
         fc = None
     elif c["crop"] == "autoframe":
         segs, method, plan_path = autoframe_plan(c, meta, video_src, project, clip_id)
@@ -207,7 +216,7 @@ def render(project: Path, clip_id: str, encoder: str, overwrite: bool = False, t
         cw, ch, x, y = crop_box(meta["width"], meta["height"], crop_spec(c, meta, video_src))
         shape = f"crop={cw}x{ch}+{x}+{y}"
         base_filter = f"crop={cw}:{ch}:{x}:{y},scale=1080:1920:flags=lanczos,setsar=1,"
-        vf = base_filter + f"subtitles={esc_filter_path(ass)}"
+        vf = base_filter + sub_filter(ass)
         fc = None
     out_dir = safe_path(project, "output")
     out_dir.mkdir(exist_ok=True)
