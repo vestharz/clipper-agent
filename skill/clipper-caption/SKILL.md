@@ -72,4 +72,4 @@ Untuk membuktikan penempatan caption/kredit sebelum klip disetujui dirender:
 
 ## Workflow
 Ikuti `references/workflow/01-source-and-transcript.md` sampai `05-render-and-review.md`; untuk `crop: split` lanjut ke `06-split-layout.md`.
-Rubrik: `../../references/clip-scoring.md` (relatif terhadap folder skill di workspace).
+Rubrik: `../../references/clip-scoring.md` (relatif terhadap folder skill di workspace). Batasan: `../../references/known-limitations.md`; catatan operasional: `../../references/operational-notes.md`.
