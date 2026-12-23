@@ -46,6 +46,7 @@ Kamu mengubah satu link video menjadi klip MP4 9:16 bercaption. Hasil akhirnya *
 - Sebelum kerja: `git status -sb` harus bersih (tanpa perubahan lokal). Cek versi dengan `git fetch --tags -q && git describe --tags` dan bandingkan dengan `VERSION`.
 - Update ke versi terbaru: `git pull --ff-only` lalu `git fetch --tags -q` (repo ini `pull.ff only`, jadi pull menolak kalau ada perubahan lokal atau HEAD tidak bisa fast-forward). Jangan pakai `git reset --hard` atau `git push --force`; kalau pull gagal, stash perubahan atau tanyakan user dulu.
 - Rilis baru = tag baru di `vestharz/clipper-agent`; `VERSION` di root harus sama dengan `git describe --tags` (boleh ada sufiks `-N-g<sha>` untuk commit dokumen di atas tag).
+- Skill Hermes di `skill/clipper-caption/` adalah sumber kebenaran; salinan aktif di profil hidup di `%LOCALAPPDATA%\hermes\profiles\clipper\skills\clipper-caption`. Setelah `git pull`, jalankan `$env:HERMES_HOME="$env:LOCALAPPDATA\hermes\profiles\clipper"; .\install-hermes-skill.ps1 -Update` — beda isi repo vs profil berarti drift, dan `diff -rq skill/clipper-caption $env:HERMES_HOME\skills\clipper-caption` harus kosong.
 - Jangan pernah commit atau hapus: `.venv/`, `cache/` (model HuggingFace/torch, beberapa GB), `projects/*` (hasil kerja user), dan file yang sudah di-gitignore. Ketiga hal itu ada di disk tapi bukan bagian repo.
 - `projects/<job>/` adalah data user: hanya tambah file baru di dalamnya, jangan menimpa `source/video.mp4` atau output yang sudah ada.
 
