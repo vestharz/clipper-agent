@@ -66,8 +66,17 @@ def _validate_options(batch_size, beam_size):
         raise ValueError(f"beam_size harus bilangan bulat >= 1 (sekarang {beam_size!r})")
 
 
+def read_hotwords(project, override=None):
+    """Nama/istilah penting dari --hotwords atau <project>/hotwords.txt; None bila kosong."""
+    if override is None:
+        path = Path(project) / "hotwords.txt"
+        override = path.read_text(encoding="utf-8-sig", errors="replace") if path.exists() else ""
+    words = ", ".join(line.strip() for line in override.splitlines() if line.strip())
+    return words or None
+
+
 def should_transcribe(project, model, compute="int8", language=None, force=False,
-                      start=None, end=None, batch_size=8, beam_size=1):
+                      start=None, end=None, batch_size=8, beam_size=1, hotwords=None):
     """False hanya bila transcript/words.json yakin berasal dari video dan opsi ASR yang sama."""
     _validate_options(batch_size, beam_size)
     if force:
@@ -84,6 +93,8 @@ def should_transcribe(project, model, compute="int8", language=None, force=False
     # Transkrip format lama belum mencatat beam/batch; anggap nilai default (greedy, 8).
     if source.get("beam_size", 1) != beam_size or source.get("batch_size", 8) != batch_size:
         return True
+    if source.get("hotwords") != hotwords:
+        return True
     if source.get("range") != _norm_range(start, end):
         return True
     return source.get("sha256") != video_digest(video)
@@ -96,7 +107,7 @@ def write_json(path, data):
 
 
 def transcribe(project, model="large-v3", compute="int8", language=None,
-               batch_size=8, beam_size=1, start=None, end=None):
+               batch_size=8, beam_size=1, start=None, end=None, hotwords=None):
     """Jalankan WhisperX; torch/whisperx diimpor di sini supaya --help dan tes tidak butuh GPU.
 
     `start`/`end` (detik, opsional): transkripsi hanya jendela itu -> timestamp tetap
@@ -135,7 +146,8 @@ def transcribe(project, model="large-v3", compute="int8", language=None,
     # dari beam 5 dengan teks hampir identik (diuji 300 dtk: perbedaan hanya tanda baca).
     asr = whisperx.load_model(model, device, compute_type=compute, language=language,
                               vad_method="silero",
-                              asr_options={"beam_size": beam_size, "best_of": beam_size})
+                              asr_options={"beam_size": beam_size, "best_of": beam_size,
+                                           **({"hotwords": hotwords} if hotwords else {})})
     seconds["model"] = round(time.perf_counter() - clock, 2)
 
     clock = time.perf_counter()
@@ -196,7 +208,7 @@ def transcribe(project, model="large-v3", compute="int8", language=None,
             "seconds": seconds,
             "source": {"sha256": source_sha, "model": model, "compute": compute,
                        "language": language, "range": _norm_range(start, end),
-                       "beam_size": beam_size, "batch_size": batch_size}}
+                       "beam_size": beam_size, "batch_size": batch_size, "hotwords": hotwords}}
     write_json(out / "words.json", data)
     print(json.dumps({"language": lang, "segments": len(segments), "timed_words": len(timed),
                       "device": device, "model": model, "seconds": seconds}, ensure_ascii=False))
@@ -217,20 +229,23 @@ def main():
                     help="detik akhir jendela transkripsi (wajib bersama --start)")
     ap.add_argument("--resume", action=argparse.BooleanOptionalAction, default=True,
                     help="lewati transkripsi bila words.json cocok dengan video, model, compute, dan language")
+    ap.add_argument("--hotwords", default=None, help="nama/istilah penting, pisah koma (default: hotwords.txt)")
     a = ap.parse_args()
 
     project = a.project.resolve()
     video = project / "source" / "video.mp4"
     if not video.exists():
         sys.exit(f"tidak ada {video}; jalankan fetch_video.py dulu")
+    hotwords = read_hotwords(project, a.hotwords)
     if not should_transcribe(project, a.model, a.compute, a.language, force=not a.resume,
                              start=a.start, end=a.end,
-                             batch_size=a.batch_size, beam_size=a.beam_size):
+                             batch_size=a.batch_size, beam_size=a.beam_size, hotwords=hotwords):
         print(json.dumps({"resumed": True, "model": a.model,
                           "words_json": str(project / "transcript" / "words.json")}, ensure_ascii=False))
         return
     transcribe(project, a.model, a.compute, a.language,
-               batch_size=a.batch_size, beam_size=a.beam_size, start=a.start, end=a.end)
+               batch_size=a.batch_size, beam_size=a.beam_size, start=a.start, end=a.end,
+               hotwords=hotwords)
 
 
 def fmt(t):

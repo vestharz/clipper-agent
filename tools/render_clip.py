@@ -11,7 +11,8 @@ from pathlib import Path
 from approve_cues import SCHEMA, fingerprint
 from build_subs import ass_error
 from auto_crop import best_center
-from common import crop_box, parse_fps, parse_selection, safe_path, validate_clip_id
+from common import (crop_box, parse_fps, parse_selection, safe_path, split_filter, split_layout,
+                    validate_clip_id)
 
 
 def crop_spec(c, meta, video: Path) -> str:
@@ -154,6 +155,16 @@ def approval_error(project: Path, clip_id: str):
     return None
 
 
+def pick_encoder(choice: str) -> str:
+    """'auto' = NVENC bila benar-benar bisa encode di mesin ini, kalau tidak x264."""
+    if choice != "auto":
+        return choice
+    probe = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+                            "-i", "color=s=256x256:d=0.1", "-c:v", "h264_nvenc", "-f", "null", "-"],
+                           capture_output=True)
+    return "nvenc" if probe.returncode == 0 else "x264"
+
+
 def render(project: Path, clip_id: str, encoder: str, overwrite: bool = False, timeout: float = 0) -> Path:
     validate_clip_id(clip_id)
     project = project.resolve()
@@ -172,7 +183,14 @@ def render(project: Path, clip_id: str, encoder: str, overwrite: bool = False, t
     if problem:
         sys.exit(f"Render dihentikan: {problem}")
 
-    if c["crop"] == "fit":  # letterbox: gambar utuh, sisa kanvas gelap
+    game2_start = None
+    if c["crop"] == "split":
+        layout = split_layout(c, meta)
+        game2_start = layout["game2_start"]
+        shape = f"split(cam {layout['cam_h']}px, {len(layout['panels']) - 1} game)"
+        fc = split_filter(layout) + f";[stack]subtitles={esc_filter_path(ass)}[v]"
+        vf = None
+    elif c["crop"] == "fit":  # letterbox: gambar utuh, sisa kanvas gelap
         shape = "letterbox"
         base_filter = ("scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,"
                        "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=0x16191f,setsar=1,")
@@ -202,7 +220,10 @@ def render(project: Path, clip_id: str, encoder: str, overwrite: bool = False, t
     # -ss sebelum -i = seek akurat (ffmpeg modern decode sejak keyframe), timestamp output mulai 0
     duration = c["end"] - c["start"]
     cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info", "-nostats", "-y",
-           "-ss", f"{c['start']:.3f}", "-i", str(video_src), "-t", f"{duration:.3f}"]
+           "-ss", f"{c['start']:.3f}", "-i", str(video_src)]
+    if game2_start is not None:  # panel game kedua boleh dari waktu lain di video yang sama
+        cmd += ["-ss", f"{game2_start:.3f}", "-i", str(video_src)]
+    cmd += ["-t", f"{duration:.3f}"]
     if fc is not None:
         cmd = [*cmd, "-filter_complex", fc, "-map", "[v]", "-map", "0:a:0?"]
     else:
@@ -241,12 +262,14 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("project", type=Path)
     ap.add_argument("clips", nargs="*")
-    ap.add_argument("--encoder", choices=["nvenc", "x264"], default="x264")
+    ap.add_argument("--encoder", choices=["auto", "nvenc", "x264"], default="auto")
     ap.add_argument("--overwrite", action="store_true",
                     help="ganti output <clip>_9x16.mp4 yang sudah ada (default: versi baru _v2, _v3, ...)")
     ap.add_argument("--timeout", type=float, default=0,
                     help="batas waktu proses FFmpeg render dalam detik (0 = tanpa batas)")
     a = ap.parse_args()
+    a.encoder = pick_encoder(a.encoder)
+    print(f"encoder: {a.encoder}")
     project = a.project.resolve()
     for cid in ([validate_clip_id(c) for c in a.clips]
                 or list(parse_selection(project / "selection.md"))):

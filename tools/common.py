@@ -17,7 +17,8 @@ def cache_dirs():
 cache_dirs()
 
 KEYS = ("in", "out", "title", "comment", "credit", "crop", "lang", "translate", "show_comment",
-        "cap_margin", "highlight")
+        "cap_margin", "highlight",
+        "cam", "game", "game2", "game2_in", "label", "label2")
 
 
 CLIP_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -60,6 +61,37 @@ def parse_time(value):
     return int(h) * 3600 + int(m) * 60 + float(s)
 
 
+def update_selection(path: Path, clip_id: str, values: dict) -> None:
+    """Ganti/tambah baris 'key: value' di blok '## clip_id'; nilai None = hapus barisnya."""
+    data = path.read_bytes().decode("utf-8")
+    eol = "\r\n" if "\r\n" in data else "\n"
+    lines = data.splitlines()
+    has_fence = any(line.strip().startswith("```") for line in lines)
+    in_fence, start, end = False, None, len(lines)
+    for i, line in enumerate(lines):
+        text = line.strip()
+        if text.startswith("```"):
+            in_fence = not in_fence
+            if start is not None:
+                end = i
+                break
+        elif (in_fence or not has_fence) and text.startswith("## "):
+            if start is not None:
+                end = i
+                break
+            if text[3:].strip() == clip_id:
+                start = i
+    if start is None:
+        raise ValueError(f"blok '## {clip_id}' tidak ada di {path}")
+    block = [line for line in lines[start + 1:end] if line.partition(":")[0].strip().lower() not in values]
+    blank = []
+    while block and not block[-1].strip():
+        blank.append(block.pop())
+    block += [f"{key}: {value}" for key, value in values.items() if value is not None]
+    lines[start + 1:end] = block + blank
+    path.write_bytes((eol.join(lines) + eol).encode("utf-8"))
+
+
 def parse_selection(path):
     """Blok '## clip01' berisi baris 'key: value'. Return {clip_id: dict}.
 
@@ -88,7 +120,7 @@ def parse_selection(path):
             key, _, value = line.partition(":")
             key = key.strip().lower()
             if key in KEYS:
-                if key not in ("title", "comment", "credit"):
+                if key not in ("title", "comment", "credit", "label", "label2"):
                     value = re.split(r"\s+#", value, maxsplit=1)[0]
                 clips[current][key] = value.strip()
     if not clips:
@@ -120,12 +152,12 @@ def parse_selection(path):
         else:
             raise ValueError(f"{cid}: show_comment harus yes/no (diterima: yes/true/ya/y/1/on atau no/false/tidak/n/0/off)")
         c.setdefault("cap_margin", "560")
-        if c["crop"] not in ("center", "left", "right", "fit", "auto", "autoframe"):
+        if c["crop"] not in ("center", "left", "right", "fit", "auto", "autoframe", "split"):
             try:
                 if not math.isfinite(float(c["crop"])):
                     raise ValueError
             except ValueError:
-                raise ValueError(f"{cid}: crop harus center, left, right, fit, auto, autoframe, atau koordinat X piksel") from None
+                raise ValueError(f"{cid}: crop harus center, left, right, fit, auto, autoframe, split, atau koordinat X piksel") from None
         if c["translate"] not in ("none", "", "-", "id", "en"):
             raise ValueError(f"{cid}: translate harus none, id, atau en")
         if c["highlight"] not in ("word", "off"):
@@ -360,6 +392,85 @@ def crop_box(width, height, spec):
     return cw, ch, x, y
 
 
+SPLIT_CAM_MIN, SPLIT_CAM_MAX = 560, 720  # tinggi panel webcam di kanvas 1920
+
+
+def parse_box(value, name):
+    """'x,y,lebar,tinggi' dalam piksel video sumber -> tuple int."""
+    try:
+        x, y, w, h = (int(part) for part in str(value).split(","))
+    except ValueError:
+        raise ValueError(f"{name} harus x,y,lebar,tinggi (angka piksel), bukan {value!r}") from None
+    if x < 0 or y < 0 or w < 32 or h < 32:
+        raise ValueError(f"{name} tidak valid: {value!r} (x,y >= 0; lebar,tinggi >= 32)")
+    return x, y, w, h
+
+
+def cover_crop(box, out_w, out_h):
+    """Potongan terbesar berasio out_w:out_h DI DALAM kotak user -> (w, h, x, y), semua genap.
+
+    Tidak pernah mengambil piksel di luar kotak, jadi webcam yang tidak ikut
+    dikotaki tidak bisa bocor ke panel game.
+    """
+    x, y, w, h = box
+    x0, y0 = x + x % 2, y + y % 2
+    w, h = (x + w - x0) // 2 * 2, (y + h - y0) // 2 * 2
+    cw, ch = w, h
+    if w * out_h > h * out_w:
+        cw = h * out_w // out_h // 2 * 2
+    else:
+        ch = w * out_h // out_w // 2 * 2
+    return cw, ch, x0 + (w - cw) // 4 * 2, y0 + (h - ch) // 4 * 2
+
+
+def split_layout(c, meta):
+    """`crop: split`: webcam di atas, 1-2 gameplay di bawahnya, kanvas 1080x1920."""
+    width, height = meta["width"], meta["height"]
+    boxes = []
+    for name in ("cam", "game", "game2"):
+        if not c.get(name):
+            if name == "game2":
+                continue
+            raise ValueError(f"crop: split butuh '{name}: x,y,lebar,tinggi'; jalankan pilih-layout.bat")
+        x, y, w, h = parse_box(c[name], name)
+        if x + w > width or y + h > height:
+            raise ValueError(f"{name} {c[name]} keluar dari video {width}x{height}")
+        boxes.append((x, y, w, h))
+    # Tinggi panel cam mengikuti bentuk kotak webcam, supaya tidak di-zoom lagi.
+    cam = boxes[0]
+    cam_h = min(max(round(1080 * cam[3] / cam[2] / 2) * 2, SPLIT_CAM_MIN), SPLIT_CAM_MAX)
+    rest = 1920 - cam_h
+    heights = [cam_h, rest] if len(boxes) == 2 else [cam_h, rest // 4 * 2, rest - rest // 4 * 2]
+    panels = [{"crop": cover_crop(box, 1080, h), "height": h, "input": 1 if i == 2 else 0}
+              for i, (box, h) in enumerate(zip(boxes, heights))]
+    game2_start = None
+    if len(panels) == 3:
+        game2_start = parse_time(c["game2_in"]) if c.get("game2_in") else c["start"]
+        duration = meta.get("duration")
+        if game2_start < 0 or (duration and game2_start + c["end"] - c["start"] > duration + 0.05):
+            raise ValueError(f"game2_in {c.get('game2_in')} + durasi klip melewati durasi video {duration}s")
+    labels = []
+    if c.get("label"):
+        labels.append((c["label"], cam_h + 90))
+    if c.get("label2") and len(panels) == 3:  # selalu di bawah blok caption
+        labels.append((c["label2"], max(cam_h + heights[1] + 24, 1920 - c.get("cap_margin", 560) + 24)))
+    return {"cam_h": cam_h, "panels": panels, "game2_start": game2_start, "labels": labels,
+            "title_margin": cam_h - 80}  # judul duduk di sambungan webcam-game
+
+
+def split_filter(layout):
+    """Filtergraph: crop + scale tiap panel lalu tumpuk -> [stack]."""
+    panels = layout["panels"]
+    main = [i for i, p in enumerate(panels) if p["input"] == 0]
+    parts = [f"[0:v]split={len(main)}" + "".join(f"[s{i}]" for i in main)]
+    for i, p in enumerate(panels):
+        w, h, x, y = p["crop"]
+        source = f"[s{i}]" if p["input"] == 0 else "[1:v]"
+        parts.append(f"{source}crop={w}:{h}:{x}:{y},scale=1080:{p['height']}:flags=lanczos,setsar=1[p{i}]")
+    parts.append("".join(f"[p{i}]" for i in range(len(panels))) + f"vstack=inputs={len(panels)}[stack]")
+    return ";".join(parts)
+
+
 def letterbox_margins(width=1920, height=1080):
     """MarginV (Cap, Note) untuk mode letterbox (`crop: fit`).
 
@@ -396,7 +507,7 @@ def letterbox_margins(width=1920, height=1080):
 
 def ass_file(cues, title="", comment="", show_comment=False, title_seconds=3.5,
              crop="center", source_width=None, source_height=None, credit="",
-             cap_margin=560, highlight="word"):
+             cap_margin=560, highlight="word", title_margin=240, title_end=None, labels=()):
     # Default (crop penuh): Cap MarginV 560 menaruh teks di ~65-70% tinggi
     # frame 1920; Note/kredit di atasnya (800) agar tidak menutup muka.
     # Letterbox (`fit`): caption Alignment=8 dengan MarginV = tepi bawah
@@ -424,15 +535,22 @@ def ass_file(cues, title="", comment="", show_comment=False, title_seconds=3.5,
         # Primary = kuning (aktif saat \\k), Secondary = putih (sebelum diucapkan); tanpa \\k teks tetap putih.
         f"Style: Cap,Arial,78,&H0000E5FF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,1,0,1,7,3,{cap_align},60,60,{cap_margin},1",
         # Judul selalu 12,5% dari atas; komentar/kredit di atas caption (crop) atau di pita atas (letterbox).
-        "Style: Title,Arial,66,&H0000E5FF,&H0000E5FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,3,6,0,8,55,55,240,1",
+        f"Style: Title,Arial,66,&H0000E5FF,&H0000E5FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,3,6,0,8,55,55,{title_margin},1",
         f"Style: Note,Arial,40,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,3,5,0,{note_align},55,55,{note_margin},1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
+    if labels:
+        head.insert(head.index("[Events]") - 1,
+                    "Style: Label,Arial,40,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,"
+                    "-1,0,0,0,100,100,0,0,3,8,0,7,34,34,0,1")
     events = []
+    persist = title_seconds if title_end is None else title_end
+    for text, margin in labels:
+        events.append(f"Dialogue: 1,{ass_time(0)},{ass_time(persist)},Label,,0,0,{margin},,{ass_text(text)}")
     if title:
-        events.append(f"Dialogue: 1,{ass_time(0)},{ass_time(title_seconds)},Title,,0,0,0,,{ass_text(title)}")
+        events.append(f"Dialogue: 1,{ass_time(0)},{ass_time(persist)},Title,,0,0,0,,{ass_text(title)}")
     # Komentar dan kredit berbagi style Note, ditumpuk vertikal dalam satu
     # event (\N) supaya tidak saling menimpa; tampil bersama judul.
     note_lines = []

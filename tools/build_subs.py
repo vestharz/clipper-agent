@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 from common import (ass_file, boundary_report, build_cues, parse_selection, read_translation,
-                    safe_path, validate_clip_id)
+                    safe_path, split_layout, validate_clip_id)
 
 
 def render_inputs(project: Path, clip_id: str):
@@ -48,6 +48,7 @@ def render_inputs(project: Path, clip_id: str):
     # Dimensi sumber untuk layout letterbox (`fit`); tanpa meta, ass_file
     # memakai asumsi 1920x1080.
     src_w = src_h = None
+    meta = {}
     meta_path = safe_path(project, "source", "meta.json")
     if meta_path.exists():
         try:
@@ -63,11 +64,18 @@ def render_inputs(project: Path, clip_id: str):
             if isinstance(duration, (int, float)) and c["end"] > duration + 0.05:
                 raise ValueError(f"{clip_id}: out {c['end']}s melewati durasi sumber {duration}s")
             src_w, src_h = meta.get("width"), meta.get("height")
+    split = {}
+    if c["crop"] == "split":
+        if not (src_w and src_h):
+            raise ValueError("crop: split butuh width/height di source/meta.json")
+        layout = split_layout(c, meta)
+        split = {"title_margin": layout["title_margin"], "title_end": c["end"] - c["start"],
+                 "labels": layout["labels"]}
     ass_text = ass_file(cues, c["title"], c["comment"],
                         show_comment=c["show_comment"] == "yes",
                         crop=c["crop"], source_width=src_w, source_height=src_h,
                         credit=c.get("credit", ""),
-                        cap_margin=c["cap_margin"], highlight="off" if translate else c["highlight"])
+                        cap_margin=c["cap_margin"], highlight="off" if translate else c["highlight"], **split)
     return cues, c, lang, edge, ass_text
 
 
