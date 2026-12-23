@@ -37,7 +37,12 @@ jobs:
           uv run --no-project --python 3.11 --with-requirements requirements-test.txt python tools/common.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $out = uv run --no-project --python 3.11 --with-requirements requirements-test.txt python -m pytest -q -rs 2>&1 | Out-String
-          if ($LASTEXITCODE -ne 0) { Write-Output $out; exit $LASTEXITCODE }
+          $code = $LASTEXITCODE
           Write-Output $out
+          if ($code -ne 0) { exit $code }
           # Runner ini punya FFmpeg: tes media yang ter-skip berarti regresi environment, bukan alasan.
-          if ($out -match '\d+ skipped') { throw "Media tests were skipped on a runner that has FFmpeg" }
+          # Cocokkan baris ringkasan saja ("3 passed, 1 skipped in 5.2s") agar kata "skipped"
+          # di dalam nama/isi tes tidak memicu kegagalan palsu.
+          if ($out -match '^\s*\d+ passed.*\b\d+ skipped in ', 'Multiline') {
+            throw "Media tests were skipped on a runner that has FFmpeg"
+          }

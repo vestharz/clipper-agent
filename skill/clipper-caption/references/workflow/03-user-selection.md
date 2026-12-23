@@ -15,7 +15,7 @@ out: 00:12:41.900
 title: Judul hook di layar
 comment: Konteks/komentar dari user
 show_comment: yes
-crop: center        # center | left | right | <x piksel pusat di video sumber> | fit (letterbox) | auto | autoframe (ikut wajah/pembicara per segmen)
+crop: center        # center | left | right | <x piksel pusat di video sumber> | fit (letterbox) | auto | autoframe (ikut wajah/pembicara per segmen) | split (webcam atas, gameplay bawah, TikTok gaming)
 lang: en
 translate: none     # none | id | en
 highlight: word      # word (highlight per kata) | off
