@@ -1,4 +1,6 @@
 """Urutkan kata hasil alignment menjadi baris frasa bahasa Inggris/Indonesia."""
+import hashlib
+import json
 import math
 import os
 import re
@@ -160,8 +162,8 @@ def parse_selection(path):
                 raise ValueError(f"{cid}: crop harus center, left, right, fit, auto, autoframe, split, atau koordinat X piksel") from None
         if c["translate"] not in ("none", "", "-", "id", "en"):
             raise ValueError(f"{cid}: translate harus none, id, atau en")
-        if c["highlight"] not in ("word", "off"):
-            raise ValueError(f"{cid}: highlight harus word atau off")
+        if c["highlight"] not in ("word", "pop", "off"):
+            raise ValueError(f"{cid}: highlight harus word, pop, atau off")
         try:
             margin = int(c["cap_margin"])
         except ValueError:
@@ -201,6 +203,8 @@ SENTENCE_END = (".", "!", "?", "。", "！", "？", "…")
 
 # White untuk teks biasa; kuning (sama dengan judul) untuk kata yang sudah diucapkan.
 WHITE = r"{\c&H00FFFFFF&}"
+# Animasi pop-in cepat (100% -> 112% -> 100% dalam 160 ms) saat cue muncul.
+POP = r"{\t(0,80,\fscx112\fscy112)\t(80,160,\fscx100\fscy100)}"
 
 
 def karaoke_text(cue):
@@ -476,7 +480,7 @@ def split_filter(layout):
     for i, p in enumerate(panels):
         w, h, x, y = p["crop"]
         source = f"[s{i}]" if p["input"] == 0 else "[1:v]"
-        parts.append(f"{source}crop={w}:{h}:{x}:{y},scale=1080:{p['height']}:flags=lanczos,setsar=1[p{i}]")
+        parts.append(f"{source}crop={w}:{h}:{x}:{y},scale=1080:{p['height']}:flags=bicubic,setsar=1[p{i}]")
     parts.append("".join(f"[p{i}]" for i in range(len(panels))) + f"vstack=inputs={len(panels)}[stack]")
     return ";".join(parts)
 
@@ -573,8 +577,10 @@ def ass_file(cues, title="", comment="", show_comment=False, title_seconds=3.5,
         sep = "\\N"
         events.append(f"Dialogue: 1,{ass_time(0)},{ass_time(title_seconds)},Note,,0,0,0,,{sep.join(note_lines)}")
     for c in cues:
-        use_k = highlight == "word" and c.get("words") and c.get("source_text", c["text"]) == c["text"]
+        use_k = highlight in ("word", "pop") and c.get("words") and c.get("source_text", c["text"]) == c["text"]
         body = karaoke_text(c) if use_k else WHITE + ass_text(c["text"])
+        if highlight == "pop":
+            body = POP + body
         events.append(f"Dialogue: 0,{ass_time(c['start'])},{ass_time(c['end'])},Cap,,0,0,0,,{body}")
     if not events:
         raise ValueError("tidak ada cue maupun judul untuk ditulis")
@@ -584,6 +590,48 @@ def ass_file(cues, title="", comment="", show_comment=False, title_seconds=3.5,
 def read_translation(path):
     lines = [l.strip() for l in Path(path).read_text(encoding="utf-8").splitlines()]
     return [l for l in lines if l]
+
+
+_LARGE_HASH_BYTES = 10 * 1024 * 1024  # 10 MiB: pakai cache sidecar hanya untuk file besar
+_EDGE_BYTES = 65536
+
+
+def _edge_digest(path: Path, size: int) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as handle:
+        h.update(handle.read(_EDGE_BYTES))
+        if size > _EDGE_BYTES:
+            handle.seek(max(0, size - _EDGE_BYTES))
+            h.update(handle.read(_EDGE_BYTES))
+    return h.hexdigest()
+
+
+def fast_sha256(path: Path) -> str:
+    """SHA-256 cepat berbasis C (file_digest) + cache sidecar untuk file >= 10 MiB."""
+    p = Path(path)
+    st = p.stat()
+    if st.st_size < _LARGE_HASH_BYTES:
+        with open(p, "rb") as handle:
+            return hashlib.file_digest(handle, "sha256").hexdigest()
+    cache_file = p.with_name(f".{p.name}.sha256.json")
+    edge = _edge_digest(p, st.st_size)
+    try:
+        cached = json.loads(cache_file.read_text(encoding="utf-8"))
+        if (cached.get("size") == st.st_size and cached.get("mtime_ns") == st.st_mtime_ns
+                and cached.get("edge") == edge and isinstance(cached.get("sha256"), str)):
+            return cached["sha256"]
+    except (OSError, ValueError):
+        pass
+    with open(p, "rb") as handle:
+        digest = hashlib.file_digest(handle, "sha256").hexdigest()
+    try:
+        tmp = cache_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"size": st.st_size, "mtime_ns": st.st_mtime_ns,
+                                   "edge": edge, "sha256": digest}), encoding="utf-8")
+        tmp.replace(cache_file)
+    except OSError:
+        pass
+    return digest
 
 
 if __name__ == "__main__":

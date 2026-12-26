@@ -67,6 +67,43 @@ def fmt(t):
     return f"{minutes:02d}:{ms / 1000:06.3f}"
 
 
+def segment_heat(start, end, heatmap):
+    """Skor puncak YouTube Most Replayed (0.0-1.0) yang tumpang tindih dengan [start, end]."""
+    peak = 0.0
+    for bucket in heatmap or ():
+        if not isinstance(bucket, dict):
+            continue
+        bs = bucket.get("start_time")
+        be = bucket.get("end_time")
+        val = bucket.get("value")
+        if bs is None or be is None or val is None:
+            continue
+        if float(bs) < end and float(be) > start:
+            peak = max(peak, float(val))
+    return peak
+
+
+def top_peaks(heatmap, limit=5, threshold=0.60, min_gap=15.0):
+    """Ambil maksimal `limit` puncak heatmap teratas yang terpisah >= min_gap detik."""
+    rows = []
+    for bucket in heatmap or ():
+        if not isinstance(bucket, dict):
+            continue
+        bs, be, val = bucket.get("start_time"), bucket.get("end_time"), bucket.get("value")
+        if bs is None or be is None or val is None or float(val) < threshold:
+            continue
+        rows.append((float(val), float(bs), float(be)))
+    rows.sort(reverse=True)
+    picked = []
+    for val, bs, be in rows:
+        mid = (bs + be) / 2
+        if all(abs(mid - (p[1] + p[2]) / 2) >= min_gap for p in picked):
+            picked.append((val, bs, be))
+            if len(picked) >= limit:
+                break
+    return sorted(picked, key=lambda p: p[1])
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("project", type=Path)
@@ -76,7 +113,17 @@ def main(argv=None):
     if a.hotwords.strip():
         (project / "hotwords.txt").write_text(a.hotwords.strip() + "\n", encoding="utf-8")
     url = json.loads(safe_path(project, "source", "meta.json").read_text(encoding="utf-8"))["url"]
-    info = json.loads(run(info_cmd(url), timeout=600).stdout)
+    cached_subs = safe_path(project, "source", "yt_subs.json")
+    info = None
+    if cached_subs.exists():
+        try:
+            loaded = json.loads(cached_subs.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and loaded.get("url") == url:
+                info = loaded
+        except (OSError, ValueError):
+            info = None
+    if info is None:
+        info = json.loads(run(info_cmd(url), timeout=600).stdout)
     track = choose_track(info)
     if not track:
         print("Video ini tidak punya subtitle untuk bahasa aslinya.")
@@ -95,10 +142,19 @@ def main(argv=None):
         print("Subtitle kosong atau gagal diunduh.")
         sys.exit(NO_SUBS)
     lang = key.split("-")[0]
+    heatmap = info.get("heatmap") or []
+    peaks = top_peaks(heatmap)
     head = [f"# DRAF dari subtitle YouTube ({lang}, {'otomatis' if is_auto else 'manual'})", "",
             "Hanya untuk memilih kandidat: waktunya kasar dan teksnya bisa salah. Setelah selection.md",
             "diisi, jalankan tools\\transcribe_clips.py (caption final dari WhisperX).", ""]
-    body = [f"[{i}] {fmt(s)}-{fmt(e)}  {text}" for i, (s, e, text) in enumerate(segments, 1)]
+    if peaks:
+        summary = ", ".join(f"{fmt(bs)}-{fmt(be)} ({val:.2f})" for val, bs, be in peaks)
+        head += [f"Most Replayed (YouTube heatmap): {summary}", ""]
+    body = []
+    for i, (s, e, text) in enumerate(segments, 1):
+        heat = segment_heat(s, e, heatmap)
+        tag = f"  [🔥 {heat:.2f}]" if heat >= 0.70 else ""
+        body.append(f"[{i}] {fmt(s)}-{fmt(e)}  {text}{tag}")
     out = safe_path(project, "transcript", "draft.md")
     out.write_text("\n".join(head + body) + "\n", encoding="utf-8")
     safe_path(project, "transcript", "lang.txt").write_text(lang + "\n", encoding="utf-8")

@@ -114,10 +114,18 @@ def download_cmd(url, downloads, max_filesize=None, timeout=None):
         extra += ["--max-filesize", str(int(max_filesize))]
     if timeout:
         extra += ["--socket-timeout", f"{max(1, round(timeout))}"]
-    return ["yt-dlp", "--js-runtimes", "node", "--no-playlist",
+    return ["yt-dlp", "--js-runtimes", "node", "--no-playlist", "-N", "8",
             "-f", "bv*[height<=1080]+ba/b[height<=1080]",
             "-S", "res:1080,vcodec:h264,acodec:aac",
             *extra, "-o", str(downloads / "source.%(ext)s"), "--", url]
+
+
+def _has_nvenc() -> bool:
+    probe_nvenc = subprocess.run(
+        ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+         "-i", "color=s=256x256:d=0.1", "-c:v", "h264_nvenc", "-f", "null", "-"],
+        capture_output=True)
+    return probe_nvenc.returncode == 0
 
 
 def normalize(src, dest):
@@ -130,12 +138,27 @@ def normalize(src, dest):
     rotated = any(side.get("rotation", 0) for side in video.get("side_data_list", []))
     compatible = (video["codec_name"] == "h264" and video.get("pix_fmt") == "yuv420p"
                   and audio["codec_name"] == "aac" and not rotated)
+    if compatible:
+        run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
+             "-map", f"0:{video['index']}", "-map", f"0:{audio['index']}",
+             "-c", "copy", "-movflags", "+faststart", str(dest)])
+        return "copy"
+    # Coba NVENC dulu untuk transcode ~5-10x lebih cepat; fallback ke libx264 jika gagal.
+    if _has_nvenc():
+        nvenc = subprocess.run(
+            ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
+             "-map", f"0:{video['index']}", "-map", f"0:{audio['index']}",
+             "-c:v", "h264_nvenc", "-preset", "p4", "-cq", "20", "-pix_fmt", "yuv420p",
+             "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(dest)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if nvenc.returncode == 0:
+            return "transcode"
     transcode = ["-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p",
                  "-c:a", "aac", "-b:a", "192k"]
     run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
          "-map", f"0:{video['index']}", "-map", f"0:{audio['index']}",
-         *(["-c", "copy"] if compatible else transcode), "-movflags", "+faststart", str(dest)])
-    return "copy" if compatible else "transcode"
+         *transcode, "-movflags", "+faststart", str(dest)])
+    return "transcode"
 
 
 def prepare_source(project, retry=False):
@@ -235,6 +258,15 @@ def main():
     }
 
     (source / "meta.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False), encoding="utf-8")
+    # Simpan daftar track subtitle agar draft_transcript.py tidak perlu memanggil yt-dlp --dump-single-json lagi.
+    yt_subs = {
+        "url": a.url,
+        "language": info.get("language"),
+        "subtitles": {k: [] for k in (info.get("subtitles") or {})},
+        "automatic_captions": {k: [] for k in (info.get("automatic_captions") or {})},
+        "heatmap": info.get("heatmap") or [],
+    }
+    (source / "yt_subs.json").write_text(json.dumps(yt_subs, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(meta, indent=1, ensure_ascii=False))
 
 

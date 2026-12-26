@@ -1,10 +1,12 @@
 """Potong, crop/letterbox 9:16, lalu burn caption .ass -> output/<clip>_9x16.mp4."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
 import subprocess
 import sys
+import threading
 import uuid
 from pathlib import Path
 
@@ -60,7 +62,7 @@ def autoframe_filter(segs, start, end, width, height, cw, ch, ass: Path) -> str:
         b = min(end, s["end"]) - start
         x = max(0, min(int(round(s["cx"] - cw / 2)), width - cw))
         return (f"{prefix}trim=start={a:.3f}:end={b:.3f},setpts=PTS-STARTPTS,"
-                f"crop={cw}:{ch}:{x}:{y},scale=1080:1920:flags=lanczos,setsar=1")
+                f"crop={cw}:{ch}:{x}:{y},scale=1080:1920:flags=bicubic,setsar=1")
 
     if n == 1:
         return seg_chain("[0:v]", 0, segs[0]) + f",{sub}[v]"
@@ -174,7 +176,8 @@ def sub_filter(ass: Path) -> str:
     return opts
 
 
-def render(project: Path, clip_id: str, encoder: str, overwrite: bool = False, timeout: float = 0) -> Path:
+def render(project: Path, clip_id: str, encoder: str, overwrite: bool = False, timeout: float = 0,
+           loudnorm: bool = True) -> Path:
     validate_clip_id(clip_id)
     project = project.resolve()
     clips = parse_selection(project / "selection.md")
@@ -215,7 +218,7 @@ def render(project: Path, clip_id: str, encoder: str, overwrite: bool = False, t
     else:
         cw, ch, x, y = crop_box(meta["width"], meta["height"], crop_spec(c, meta, video_src))
         shape = f"crop={cw}x{ch}+{x}+{y}"
-        base_filter = f"crop={cw}:{ch}:{x}:{y},scale=1080:1920:flags=lanczos,setsar=1,"
+        base_filter = f"crop={cw}:{ch}:{x}:{y},scale=1080:1920:flags=bicubic,setsar=1,"
         vf = base_filter + sub_filter(ass)
         fc = None
     out_dir = safe_path(project, "output")
@@ -224,7 +227,7 @@ def render(project: Path, clip_id: str, encoder: str, overwrite: bool = False, t
     if not overwrite:
         out = next_output_path(out_dir, clip_id)
     tmp = temp_path(out)
-    venc = (["-c:v", "h264_nvenc", "-preset", "p5", "-cq", "21"] if encoder == "nvenc"
+    venc = (["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "21"] if encoder == "nvenc"
             else ["-c:v", "libx264", "-preset", "medium", "-crf", "20"])
     # -ss sebelum -i = seek akurat (ffmpeg modern decode sejak keyframe), timestamp output mulai 0
     duration = c["end"] - c["start"]
@@ -237,7 +240,8 @@ def render(project: Path, clip_id: str, encoder: str, overwrite: bool = False, t
         cmd = [*cmd, "-filter_complex", fc, "-map", "[v]", "-map", "0:a:0?"]
     else:
         cmd = [*cmd, "-vf", vf]
-    cmd = [*cmd, *venc, "-pix_fmt", "yuv420p",
+    af = ["-af", "loudnorm=I=-14:TP=-1.5:LRA=11"] if loudnorm else []
+    cmd = [*cmd, *venc, "-pix_fmt", "yuv420p", *af,
            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(tmp)]
     kept = False
     try:
@@ -255,7 +259,10 @@ def render(project: Path, clip_id: str, encoder: str, overwrite: bool = False, t
             sys.exit(f"Render dihentikan: glyph tidak tersedia. Cek font caption.\n{missing[0]}")
         verify(tmp, duration)
         try:
-            tmp.replace(out)
+            with _OUTPUT_LOCK:
+                if not overwrite and out.exists():
+                    out = next_output_path(out_dir, clip_id)
+                tmp.replace(out)
         except (PermissionError, OSError) as exc:
             # Windows: file tujuan sedang dibuka player. Jangan buang hasil render.
             kept = True
@@ -267,6 +274,20 @@ def render(project: Path, clip_id: str, encoder: str, overwrite: bool = False, t
     return out
 
 
+_OUTPUT_LOCK = threading.Lock()
+
+
+def _render_many(project: Path, clip_ids: list[str], encoder: str, overwrite: bool = False,
+                 timeout: float = 0, jobs: int = 0, loudnorm: bool = True) -> list[Path]:
+    workers = jobs if jobs > 0 else (2 if encoder == "nvenc" else 1)
+    if workers <= 1 or len(clip_ids) <= 1:
+        return [render(project, cid, encoder, overwrite=overwrite, timeout=timeout, loudnorm=loudnorm)
+                for cid in clip_ids]
+    with ThreadPoolExecutor(max_workers=min(workers, len(clip_ids))) as pool:
+        futures = [pool.submit(render, project, cid, encoder, overwrite, timeout, loudnorm) for cid in clip_ids]
+        return [f.result() for f in futures]
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("project", type=Path)
@@ -276,10 +297,15 @@ if __name__ == "__main__":
                     help="ganti output <clip>_9x16.mp4 yang sudah ada (default: versi baru _v2, _v3, ...)")
     ap.add_argument("--timeout", type=float, default=0,
                     help="batas waktu proses FFmpeg render dalam detik (0 = tanpa batas)")
+    ap.add_argument("--jobs", type=int, default=0,
+                    help="jumlah render paralel (default 0 = otomatis: 2 untuk nvenc, 1 untuk x264)")
+    ap.add_argument("--no-loudnorm", action="store_true",
+                    help="matikan normalisasi audio -14 LUFS (default: aktif)")
     a = ap.parse_args()
     a.encoder = pick_encoder(a.encoder)
     print(f"encoder: {a.encoder}")
     project = a.project.resolve()
-    for cid in ([validate_clip_id(c) for c in a.clips]
-                or list(parse_selection(project / "selection.md"))):
-        render(project, cid, a.encoder, overwrite=a.overwrite, timeout=a.timeout)
+    clip_ids = ([validate_clip_id(c) for c in a.clips]
+                or list(parse_selection(project / "selection.md")))
+    _render_many(project, clip_ids, a.encoder, overwrite=a.overwrite, timeout=a.timeout,
+                 jobs=a.jobs, loudnorm=not a.no_loudnorm)

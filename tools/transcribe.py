@@ -1,23 +1,19 @@
 """WhisperX: timestamp per kata dari source/video.mp4 -> transcript/."""
 import argparse
-import hashlib
 import json
 import math
+import subprocess
 import sys
 import time
 from pathlib import Path
 
-from common import cache_dirs
+from common import cache_dirs, fast_sha256
 
 # Model (5 GB) disimpan di D, bukan di C. Harus diset sebelum torch/whisperx diimpor.
 
 
 def video_digest(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
+    return fast_sha256(path)
 
 
 def transcript_source(project):
@@ -56,6 +52,26 @@ def slice_audio(audio, start, end, sampled_rate=AUDIO_RATE):
     chunk = audio[lo:hi]
     if len(chunk) == 0:
         raise ValueError(f"irisan audio {start:.3f}-{end:.3f}s kosong (durasi {duration:.3f}s)")
+    return chunk
+
+
+def load_audio_window(video, start, end, sampled_rate=AUDIO_RATE):
+    """Ekstrak HANYA jendela [start, end] lewat ffmpeg -ss tanpa mendecode seluruh video ke RAM."""
+    import numpy as np
+
+    dur = max(0.0, float(end) - float(start))
+    if dur <= 0:
+        raise ValueError(f"irisan audio {start:.3f}-{end:.3f}s kosong")
+    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+           "-ss", f"{float(start):.3f}", "-t", f"{dur:.3f}", "-i", str(video),
+           "-vn", "-ac", "1", "-ar", str(sampled_rate), "-f", "s16le", "-acodec", "pcm_s16le", "-"]
+    done = subprocess.run(cmd, capture_output=True)
+    if done.returncode != 0:
+        raise RuntimeError(f"ffmpeg gagal membaca audio jendela {start:.3f}-{end:.3f}s: "
+                           f"{done.stderr.decode('utf-8', errors='replace').strip()}")
+    chunk = np.frombuffer(done.stdout, np.int16).astype(np.float32) / 32768.0
+    if len(chunk) == 0:
+        raise ValueError(f"irisan audio {start:.3f}-{end:.3f}s kosong atau melewati durasi video")
     return chunk
 
 
@@ -131,14 +147,20 @@ def transcribe(project, model="large-v3", compute="int8", language=None,
     offset = 0.0
     clock = time.perf_counter()
     seconds = {}
-    audio = whisperx.load_audio(str(video))
     if start is not None or end is not None:
         rng = _norm_range(start, end)
         offset = rng[0]
         try:
-            audio = slice_audio(audio, rng[0], rng[1])
+            audio = load_audio_window(video, rng[0], rng[1])
+        except RuntimeError:
+            try:
+                audio = slice_audio(whisperx.load_audio(str(video)), rng[0], rng[1])
+            except ValueError as exc:
+                sys.exit(f"Jendela --start/--end tidak valid: {exc}")
         except ValueError as exc:
             sys.exit(f"Jendela --start/--end tidak valid: {exc}")
+    else:
+        audio = whisperx.load_audio(str(video))
     seconds["audio"] = round(time.perf_counter() - clock, 2)
 
     clock = time.perf_counter()

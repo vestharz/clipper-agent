@@ -9,7 +9,8 @@ import fetch_video
     "http://example.com/video",
     "https://example.com:8443/a/b?c=d",
 ])
-def test_validate_url_accepts_public_http_and_https(url):
+def test_validate_url_accepts_public_http_and_https(url, monkeypatch):
+    monkeypatch.setattr(fetch_video, "_resolve", lambda host, port: ["93.184.216.34"])
     assert fetch_video.validate_url(url) == url
 
 

@@ -75,7 +75,8 @@ def render_inputs(project: Path, clip_id: str):
                         show_comment=c["show_comment"] == "yes",
                         crop=c["crop"], source_width=src_w, source_height=src_h,
                         credit=c.get("credit", ""),
-                        cap_margin=c["cap_margin"], highlight="off" if translate else c["highlight"],
+                        cap_margin=c["cap_margin"],
+                        highlight="off" if translate and c["highlight"] == "word" else c["highlight"],
                         font=c.get("font") or "Arial",
                         font_size=int(c["font_size"]) if c.get("font_size") else 78, **split)
     return cues, c, lang, edge, ass_text

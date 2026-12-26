@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from common import cache_dirs, parse_selection, safe_path, update_selection
-from transcribe import fmt, read_hotwords, slice_audio, video_digest, write_json
+from transcribe import fmt, load_audio_window, read_hotwords, video_digest, write_json
 
 PAD = 8.0   # detik ekstra di kiri-kanan klip
 SNAP = 2.5  # jarak maksimum menarik in/out ke awal/akhir kalimat
@@ -90,13 +90,18 @@ def run_windows(video, windows, a, language, hotwords):
     device = "cuda" if torch.cuda.is_available() else "cpu"
     if device == "cpu":
         print("PERINGATAN: CUDA tidak tersedia, memakai CPU (jauh lebih lambat)", file=sys.stderr)
-    audio = whisperx.load_audio(str(video))
     asr = whisperx.load_model(a.model, device, compute_type=a.compute, language=language, vad_method="silero",
                               asr_options={"beam_size": 1, "best_of": 1,
                                            **({"hotwords": hotwords} if hotwords else {})})
-    aligner, parts = None, []
+    aligner, parts, full_audio = None, [], None
     for start, end in windows:
-        chunk = slice_audio(audio, start, end)
+        try:
+            chunk = load_audio_window(video, start, end)
+        except RuntimeError:
+            from transcribe import slice_audio
+            if full_audio is None:
+                full_audio = whisperx.load_audio(str(video))
+            chunk = slice_audio(full_audio, start, end)
         result = asr.transcribe(chunk, batch_size=a.batch_size, language=language)
         language = language or result["language"]
         words, segments = [], []

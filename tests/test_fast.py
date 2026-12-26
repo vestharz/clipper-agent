@@ -57,6 +57,43 @@ def test_draft_writes_file_or_exits_3(tmp_path, monkeypatch):
     assert stop.value.code == draft_transcript.NO_SUBS
 
 
+def test_draft_marks_youtube_heatmap_peaks(tmp_path, monkeypatch):
+    (tmp_path / "source").mkdir()
+    (tmp_path / "source" / "meta.json").write_text('{"url": "https://youtu.be/h"}')
+    cached = {
+        "url": "https://youtu.be/h",
+        "language": "id",
+        "subtitles": {},
+        "automatic_captions": {"id-orig": []},
+        "heatmap": [
+            {"start_time": 0.0, "end_time": 10.0, "value": 0.92},
+            {"start_time": 3720.0, "end_time": 3730.0, "value": 0.40},
+        ],
+    }
+    (tmp_path / "source" / "yt_subs.json").write_text(json.dumps(cached), encoding="utf-8")
+
+    def fake_run(cmd, timeout=None):
+        assert "--dump-single-json" not in cmd, "harus pakai cache yt_subs.json"
+        (tmp_path / "transcript" / "subs" / "sub.id-orig.json3").write_text(json.dumps(SUBS))
+        return types.SimpleNamespace(stdout="")
+
+    monkeypatch.setattr(draft_transcript, "run", fake_run)
+    draft_transcript.main([str(tmp_path)])
+    text = (tmp_path / "transcript" / "draft.md").read_text(encoding="utf-8")
+    assert "Most Replayed" in text
+    assert "[🔥 0.92]" in text
+    assert "0.40" not in text
+
+
+def test_highlight_pop_emits_scale_transform_and_karaoke():
+    from common import POP, ass_file
+
+    cue = {"start": 0.0, "end": 1.2, "text": "halo dunia", "source_text": "halo dunia",
+           "words": [{"word": "halo", "start": 0.0, "end": 0.5}, {"word": "dunia", "start": 0.5, "end": 1.2}]}
+    ass = ass_file([cue], highlight="pop")
+    assert POP in ass and r"{\k50}halo" in ass
+
+
 def test_plan_reuses_old_windows_and_never_overlaps():
     clips = [{"start": 100.0, "end": 130.0}, {"start": 140.0, "end": 160.0}, {"start": 500.0, "end": 520.0}]
     keep, todo = transcribe_clips.plan([], clips, 3600)

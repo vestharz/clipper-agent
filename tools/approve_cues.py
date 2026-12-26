@@ -13,17 +13,13 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from common import parse_selection, safe_path, validate_clip_id
+from common import fast_sha256, parse_selection, safe_path, validate_clip_id
 
 SCHEMA = 2
 
 
 def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
+    return fast_sha256(path)
 
 
 def fingerprint_data(project: Path, clip_id: str, clip: dict) -> dict:
